@@ -9,6 +9,8 @@ private func cleanerSize(_ bytes: Int64) -> String {
 final class CleanerModel: ObservableObject {
     @Published private(set) var report: CleanerReport?
     @Published private(set) var busy = false
+    @Published var largeMode = false
+    private(set) lazy var large = LargeFileModel { [weak self] value in self?.busy = value }
     @Published private(set) var stopping = false
     @Published private(set) var note = ""
     @Published private(set) var selected = Set<Int>()
@@ -60,6 +62,7 @@ final class CleanerModel: ObservableObject {
 
     func cancel() {
         guard busy else { return }
+        if large.busy { large.cancel(); return }
         stopping = true
         job?.cancel()
     }
@@ -79,8 +82,8 @@ final class CleanerModel: ObservableObject {
         }
     }
 
-    func scan() {
-        guard !busy else { return }
+    func scan(expanded: Bool = false) {
+        guard !largeMode, !busy else { return }
         let progress = begin(moving: false)
         report = nil
         clear()
@@ -91,7 +94,7 @@ final class CleanerModel: ObservableObject {
         showUsage = false
         let engine = engine
         job = Task.detached(priority: .utility) { [weak self] in
-            guard let result = try? engine.scan(progress: progress) else {
+            guard let result = try? engine.scan(expanded: expanded, progress: progress) else {
                 await self?.finish(nil, message: "已停止扫描")
                 return
             }
@@ -102,7 +105,7 @@ final class CleanerModel: ObservableObject {
     }
 
     func move() {
-        guard !busy, !selected.isEmpty else { return }
+        guard !largeMode, !busy, !selected.isEmpty else { return }
         let files = chosen
         let progress = begin(moving: true)
         let engine = engine
@@ -154,43 +157,65 @@ struct CleanerPage: View {
     var blocked = false
     @State private var confirm = false
 
+    @State private var showDiagnostics = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("空间清理").font(.system(size: 25, weight: .semibold))
-                    status
-                }
+                Text("空间清理").font(.system(size: 25, weight: .semibold))
+                Picker("分析类型", selection: $model.largeMode) {
+                    Text("垃圾文件").tag(false)
+                    Text("大文件分析").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 202).disabled(model.busy)
                 Spacer(minLength: 0)
-                if model.busy {
-                    ProgressView().controlSize(.small)
-                    Button(model.stopping ? "正在停止" : "停止", action: model.cancel).disabled(model.stopping)
-                } else {
-                    Button {
-                        model.scan()
-                    } label: {
-                        Label(model.report == nil ? "开始分析" : "重新分析", systemImage: "arrow.clockwise")
-                    }.buttonStyle(.borderedProminent).tint(FoxStyle.accent).disabled(blocked)
+                if !model.largeMode {
+                    if model.busy {
+                        ProgressView().controlSize(.small)
+                        Button(model.stopping ? "正在停止" : "停止", action: model.cancel).disabled(model.stopping)
+                    } else {
+                        if model.report?.canExpand == true {
+                            Button("扩大扫描范围") { model.scan(expanded: true) }.disabled(blocked)
+                                .help("重新扫描，每类最多检查 50 万项，列出 2 万个候选文件。")
+                        }
+                        Button { model.scan() } label: {
+                            Label(model.report == nil ? "开始分析" : "重新分析", systemImage: "arrow.clockwise")
+                        }.buttonStyle(.borderedProminent).tint(FoxStyle.accent).disabled(blocked)
+                    }
                 }
             }
-            if model.report != nil {
-                statistics
-                tools
-                if model.showUsage {
-                    usage
-                    Text("仅统计缓存目录中已扫描的普通文件，包含无扩展名文件。文件夹仅供查看。")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    candidates
-                    selection
-                }
+            if model.largeMode {
+                LargeFilePage(model: model.large, blocked: blocked)
             } else {
-                introduction
+                status
+                if model.report != nil {
+                    statistics
+                    tools
+                    if model.showUsage {
+                        usage
+                        Text("仅统计缓存目录中已扫描的普通文件，包含无扩展名文件。文件夹仅供查看。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        candidates
+                        selection
+                    }
+                } else {
+                    introduction
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(24)
         .sheet(isPresented: $confirm) { review }
+        .sheet(isPresented: $showDiagnostics) {
+            if let r = model.report {
+                ScanDetails(title: "垃圾文件扫描范围",
+                            summary: "检查 \(r.visited.formatted()) 项，列出 \(r.items.count.formatted()) 个候选文件。\n无法访问 \(r.inaccessible) 处（权限不足 \(r.denied)，其他不可用 \(r.unavailable)），按策略跳过 \(r.policySkipped) 处。" +
+                                (r.limited ? "\n触及扫描限制，下方列出每类限制首次出现的位置。" : ""),
+                            guidance: (r.canExpand ? "点击「扩大扫描范围」可重新扫描，每类最多检查 50 万项、列出 2 万个候选。扩大范围不会改变访问权限。" : "") +
+                                "可在「大文件分析」中单独选择目录。权限不足时请在系统设置的「隐私与安全性」中检查授权。",
+                            issues: r.diagnostics, omitted: r.suppressedDiagnostics)
+            }
+        }
     }
 
     private var status: some View {
@@ -199,9 +224,12 @@ struct CleanerPage: View {
                     model.note.isEmpty ? "按需分析文件占用。确认前不会移动任何文件。" : model.note)
                 .lineLimit(2).help(model.note)
             Spacer(minLength: 0)
-            if let r = model.report, r.limited || r.inaccessible > 0 {
-                Text("部分结果").foregroundStyle(FoxStyle.gold)
-                    .help("有 \(r.inaccessible) 处路径未能访问。" + (r.limited ? "已触及扫描范围限制。" : ""))
+            if let r = model.report {
+                if r.limited || r.inaccessible > 0 {
+                    Text("部分结果" + (r.inaccessible > 0 ? " · 未访问 \(r.inaccessible) 处" : "") + (r.limited ? " · 已触限" : ""))
+                        .foregroundStyle(FoxStyle.gold).fixedSize()
+                }
+                Button("扫描详情") { showDiagnostics = true }.fixedSize()
             }
         }.foregroundStyle(.secondary).font(.system(size: 12.5))
     }
@@ -303,7 +331,7 @@ struct CleanerPage: View {
 
     @ViewBuilder private var candidates: some View {
         if model.rows.isEmpty {
-            empty(model.search.isEmpty && model.kind == nil ? "本次未发现符合条件的文件" : "未找到匹配的文件")
+            empty(model.search.isEmpty && model.kind == nil ? "已检查的范围内未发现符合条件的文件" : "未找到匹配的文件")
         } else {
             Table(model.rows, sortOrder: $model.sort) {
                 TableColumn("") { item in

@@ -42,6 +42,64 @@ enum ResourceOrder: Equatable { case cpu }
             precondition(utimes(target.path, &times) == 0)
             return target
         }
+        do {
+            let bounded = base.appendingPathComponent("Bounded")
+            for n in 0..<6 { try create(bounded, "file\(n).cache") }
+            try create(bounded, "payload")
+            var roots = fixture
+            roots[.cache] = bounded.path
+            let capped = CleanerEngine(fixtures: roots, standard: (100, 2), expanded: (100, 5)) { _ in
+                fatalError("analysis must not recycle anything")
+            }
+            for expanded in [false, true] {
+                let partial = try capped.scan(expanded: expanded)
+                precondition(partial.limited && partial.canExpand == !expanded)
+                precondition(partial.items.count == (expanded ? 5 : 2))
+                precondition(partial.visited == 7 && partial.usage.first?.files == 7)
+                precondition(partial.diagnostics.count == 1 && partial.diagnostics[0].contains("候选文件上限"))
+            }
+            let counted = CleanerEngine(fixtures: roots, standard: (2, 6), expanded: (7, 6)) { _ in
+                fatalError("analysis must not recycle anything")
+            }
+            let partial = try counted.scan()
+            precondition(partial.visited == 2 && partial.limited && partial.canExpand)
+            precondition(partial.diagnostics.first?.contains("检查上限") == true)
+            let complete = try counted.scan(expanded: true)
+            precondition(complete.visited == 7 && complete.items.count == 6 && complete.usage.first?.files == 7)
+            precondition(!complete.limited && !complete.canExpand && complete.diagnostics.isEmpty)
+            print("PASS separate entry and candidate limits, continued measurement, exact limits and expanded scan")
+        }
+        do {
+            let secured = base.appendingPathComponent("Access")
+            let missing = base.appendingPathComponent("Missing")
+            let locked = (0..<55).map { secured.appendingPathComponent("locked\($0)") }
+            defer { for folder in locked { _ = chmod(folder.path, 0o700) } }
+            for folder in locked {
+                try directory(folder)
+                precondition(chmod(folder.path, 0) == 0)
+            }
+            try create(secured, "work/.git/HEAD")
+            let restricted = CleanerEngine(fixtures: [.cache: secured.path, .log: missing.path, .temporary: temp.path]) { _ in
+                fatalError("analysis must not recycle anything")
+            }
+            let report = try restricted.scan()
+            let expectedDenied = geteuid() == 0 ? 0 : locked.count
+            precondition(report.denied == expectedDenied && report.unavailable == 1 && report.policySkipped == 1)
+            precondition(report.inaccessible == expectedDenied + 1 && report.suppressedDiagnostics == 0)
+            precondition(report.diagnostics.filter { $0.contains("权限不足") && $0.contains("/locked") }.count == expectedDenied)
+            precondition(report.diagnostics.contains { $0.contains("历史日志") && $0.contains(missing.path) })
+            precondition(report.diagnostics.contains { $0.contains("版本库目录") && $0.hasSuffix("/work") })
+            precondition(!report.limited && !report.canExpand)
+            for n in 0..<130 { try directory(secured.appendingPathComponent("test\(n).app")) }
+            let deep = Array(repeating: "folder", count: 16).joined(separator: "/")
+            try create(secured, deep + "/old.cache")
+            let truncated = try restricted.scan()
+            precondition(truncated.policySkipped == 131 && truncated.suppressedDiagnostics == 3)
+            precondition(truncated.diagnostics.count == 128 + expectedDenied + 1 + 1)
+            precondition(truncated.limited && !truncated.canExpand && truncated.items.isEmpty)
+            precondition(truncated.diagnostics.first?.contains("15 层") == true)
+            print("PASS denied \(expectedDenied), missing, excluded and depth-limited paths, bounded diagnostics")
+        }
         let outside = try create(base, "other.cache")
         let linked = try create(cache, "a.cache")
         try files.linkItem(at: linked, to: cache.appendingPathComponent("b.cache"))
@@ -120,6 +178,77 @@ enum ResourceOrder: Equatable { case cpu }
         precondition(files.fileExists(atPath: bin.appendingPathComponent("alice.cache").path))
         precondition(files.fileExists(atPath: same.path))
         print("PASS asynchronous scan, initially empty selection, filtering, manual selection and mock recycling")
+
+        // The large-file page owns a separate, read-only set of results.
+        do {
+            let root = base.appendingPathComponent("Large")
+            try directory(root)
+            for n in 0..<4100 {
+                let path = root.appendingPathComponent("tiny-\(n)").path
+                let fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+                precondition(fd >= 0)
+                close(fd)
+            }
+            for (name, mb) in [("样片.mov", 120), ("资料.zip", 256), (".hidden.gguf", 512)] {
+                let target = root.appendingPathComponent(name)
+                try Data([0x33]).write(to: target)
+                let handle = try FileHandle(forWritingTo: target)
+                try handle.truncate(atOffset: UInt64(mb) * 1_048_576)
+                try handle.close()
+            }
+            func waitFor(_ ready: () -> Bool) async throws {
+                for _ in 0..<1000 {
+                    if ready() { return }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                fatalError("large-file model timed out")
+            }
+            let page = model.large
+            model.largeMode = true
+            let initialCount = model.report?.items.count
+            precondition(!model.busy && page.report == nil && page.thresholdMB == 100 && !page.includeHidden)
+            page.configure(folder: root)
+            page.start()
+            page.pause()
+            try await waitFor { page.state == .paused }
+            precondition(model.busy && (page.report?.visited ?? 0) > 0)
+            page.configure(thresholdMB: 1024)
+            precondition(page.thresholdMB == 100)
+            page.resume()
+            try await waitFor { !model.busy }
+            precondition(page.report?.visited == 4103 && page.report?.matches == 2)
+            precondition(page.rows.map(\.name) == ["资料.zip", "样片.mov"])
+            precondition(model.report?.items.count == initialCount && model.selected.isEmpty)
+            page.type = .movie
+            try await waitFor { page.rows.map(\.name) == ["样片.mov"] }
+            page.type = nil
+            page.search = "样"
+            page.search = "ZIP"
+            try await waitFor { page.rows.map(\.name) == ["资料.zip"] }
+            page.search = ""
+            page.sort = [KeyPathComparator(\LargeFileItem.logicalBytes, order: .forward)]
+            try await waitFor { page.rows.map(\.name) == ["样片.mov", "资料.zip"] }
+            page.configure(thresholdMB: 500, includeHidden: true)
+            precondition(page.rows.isEmpty && page.report == nil)
+            page.start()
+            try await waitFor { !model.busy && page.rows.count == 1 }
+            precondition(page.rows.first?.name == ".hidden.gguf")
+            print("PASS page pause, resume, size, hidden, filters, sort and isolation from cleanup")
+            for pause in [true, false] {
+                page.start()
+                if pause {
+                    page.pause()
+                    try await waitFor { page.state == .paused }
+                }
+                model.cancel()
+                try await waitFor { !model.busy }
+                precondition(page.report?.stopped == true && page.state == .idle)
+            }
+            let remaining = try files.contentsOfDirectory(atPath: root.path)
+            precondition(remaining.count == 4103)
+            model.largeMode = false
+            print("PASS cancel active or paused analysis, fixture files unchanged")
+        }
 
         let oldRoot = base.appendingPathComponent("old")
         try files.moveItem(at: cache, to: oldRoot)
