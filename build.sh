@@ -15,16 +15,17 @@ elif [[ "$#" != 0 ]]; then
 fi
 BUILD="${BUILD_ROOT}/${APP_NAME}.app"
 ICON_SRC="${ROOT}/XinhuManager.png"
-SWIFT=("$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
+SWIFT=("$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
 PLIST="${ROOT}/Info.plist"
 
-rm -rf "${BUILD}" "${BUILD_ROOT}/AppIcon.iconset"
+rm -rf "${BUILD}" "${BUILD_ROOT}/AppIcon.icon"
 mkdir -p "${BUILD}/Contents/MacOS" "${BUILD}/Contents/Resources"
 
+xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/ProcessMeter.cpp" -o "$BUILD_ROOT/ProcessMeter.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/Hardware.cpp" -o "$BUILD_ROOT/Hardware.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -fobjc-arc -c "$ROOT/Energy.mm" -o "$BUILD_ROOT/Energy.o"
 bash "$ROOT/build-input.sh" "$BUILD_ROOT"
-xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$BUILD_ROOT"/{Hardware,Energy}.o "$BUILD_ROOT/libxinhuinput.a" -lc++ -framework Carbon \
+xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$BUILD_ROOT"/{Hardware,Energy,ProcessMeter}.o "$BUILD_ROOT/libxinhuinput.a" -lc++ -framework Carbon \
   -swift-version 6 -parse-as-library \
   -O \
   -target arm64-apple-macos26.0 \
@@ -36,19 +37,18 @@ xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$B
 cp "$ROOT/MODULES.md" "$BUILD/Contents/Resources/"
 cp "${PLIST}" "${BUILD}/Contents/Info.plist"
 
-if [[ -f "${ICON_SRC}" ]]; then
-  ICONSET="${BUILD_ROOT}/AppIcon.iconset"
-  mkdir -p "${ICONSET}"
-  for size in 16 32 64 128 256 512 1024; do
-    sips -z "${size}" "${size}" "${ICON_SRC}" --out "${ICONSET}/icon_${size}x${size}.png" >/dev/null
-  done
-  sips -z 32 32 "${ICON_SRC}" --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
-  sips -z 64 64 "${ICON_SRC}" --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
-  sips -z 256 256 "${ICON_SRC}" --out "${ICONSET}/icon_128x128@2x.png" >/dev/null
-  sips -z 512 512 "${ICON_SRC}" --out "${ICONSET}/icon_256x256@2x.png" >/dev/null
-  sips -z 1024 1024 "${ICON_SRC}" --out "${ICONSET}/icon_512x512@2x.png" >/dev/null
-  iconutil -c icns "${ICONSET}" -o "${BUILD}/Contents/Resources/AppIcon.icns"
-fi
+# Keep the original transparent mark for the panel. The native app icon
+# compiler creates the rounded background and system appearance variants.
+RES="${BUILD}/Contents/Resources"
+ICON_DIR="${BUILD_ROOT}/AppIcon.icon"
+mkdir -p "$ICON_DIR/Assets"
+cp "$ROOT/AppIcon.json" "$ICON_DIR/icon.json"
+cp "$ICON_SRC" "$ICON_DIR/Assets/XinhuManager.png"
+xcrun actool "$ICON_DIR" --compile "$RES" --platform macosx --target-device mac \
+  --minimum-deployment-target 26.0 --app-icon AppIcon --output-format human-readable-text \
+  --output-partial-info-plist "$BUILD_ROOT/AppIcon-info.plist" --warnings --notices
+test -s "$RES/AppIcon.icns" && test -s "$RES/Assets.car" || exit 1
+sips -Z 126 "$ICON_SRC" --out "$RES/PanelFox.png" >/dev/null
 
 codesign --force --deep --sign - "${BUILD}" >/dev/null
 codesign --verify --deep --strict "${BUILD}"

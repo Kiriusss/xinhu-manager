@@ -248,14 +248,13 @@ enum FoxModules {
     private static var checkedAt: TimeInterval = -100
 
     // The collapsed control only consults a cache. Reads happen off the main thread.
-    static var transferring: Bool { current?.transfer == true }
-    static func summary() -> (text: String, warning: Bool) {
+    static func summary() -> String {
         if pending == nil && ProcessInfo.processInfo.systemUptime - checkedAt >= 8 {
             Task { _ = await refresh() }
         }
-        if let n = current?.warnings, n > 0 { return ("\(n) 项提醒", true) }
-        if transferring { return ("正在同步", false) }
-        return ("\(2 + (current?.extensions.count ?? 0)) 个模块", false)
+        if let n = current?.warnings, n > 0 { return "\(n) 项提醒" }
+        if current?.transfer == true { return "正在同步" }
+        return "\(2 + (current?.extensions.count ?? 0)) 个模块"
     }
 
     fileprivate static func refresh() async -> FoxDisk.Catalog {
@@ -328,57 +327,54 @@ enum FoxModules {
 
 @MainActor
 struct FoxModulesView: View {
-    private let sea = Color(red: 0.02, green: 0.56, blue: 0.52)
-    private let iris = Color(red: 0.41, green: 0.37, blue: 0.88)
+    enum Section { case sync, input, extensions }
+    let section: Section
     @State private var catalog: FoxDisk.Catalog?
     @State private var confirm: FoxDisk.App?
     @State private var copied = false
-    @ObservedObject private var relay = ModeRelay.shared
     @State private var settings = InputPreferences()
-    private enum Page { case home, sync, input }
-    @State private var page = Page.home
     @State private var failure: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let c = catalog {
-                if page == .home {
-                    if c.extensions.count > 1 {
-                        ScrollView { rows(c).padding(.vertical, 2) }.frame(height: 348)
-                    } else { rows(c) }
-                    footer(c)
-                } else {
-                    HStack(spacing: 8) {
-                        Button { page = .home; failure = nil } label: {
-                            Label("模块", systemImage: "chevron.left")
-                        }.buttonStyle(.glass).controlSize(.small)
-                        Text(page == .sync ? "心狐同步" : "心狐输入法").font(.headline)
-                        Spacer()
-                        Button(page == .sync ? "同步设置" : "完整设置") {
-                            open(page == .sync ? .settings : .inputSettings)
-                        }.buttonStyle(.glass).controlSize(.small)
-                    }.padding(.horizontal, 2)
-                    if page == .sync {
-                        SyncDetail(report: c.details, live: FoxModules.running(c.sync), open: open)
+                switch section {
+                case .sync:
+                    if let sync = c.sync {
+                        SyncDetail(version: sync.version, report: c.details, live: FoxModules.running(sync),
+                                   recent: c.transfer, open: open)
                     } else {
-                        InputDetail(settings: settings, mode: relay.current, source: FoxModules.inputState().0,
-                                    keyboard: keyboardSettings)
+                        placeholder("arrow.triangle.2.circlepath", "未找到心狐同步", "请检查“应用程序”中的心狐同步。")
                     }
+                case .input:
+                    if let input = c.input {
+                        InputDetail(version: input.version, source: FoxModules.inputState().0,
+                                    settings: settings, keyboard: keyboardSettings, open: { open(.inputSettings) })
+                    } else {
+                        placeholder("keyboard", "未找到心狐输入法", "请确认输入法已安装并启用。")
+                        Button("系统输入源", action: keyboardSettings).frame(maxWidth: .infinity)
+                    }
+                case .extensions:
+                    extensions(c)
                 }
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: 213)
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).frame(height: 324)
             }
             if let failure {
-                Text(verbatim: failure).foregroundStyle(.orange).font(.caption).lineLimit(2)
+                Text(verbatim: failure).foregroundStyle(.orange).font(.system(size: 12)).lineLimit(2)
             }
         }
-        .frame(width: 354)
-        .task {
+        .frame(width: 352)
+        .task(id: section) {
+            failure = nil
             while !Task.isCancelled {
                 let result = await FoxModules.refresh()
                 guard !Task.isCancelled else { break }
+                if section == .input, result.input != nil {
+                    await settings.refresh()
+                    guard !Task.isCancelled else { break }
+                }
                 catalog = result
-                if result.input != nil { await settings.refresh() }
                 do { try await Task.sleep(for: .seconds(3)) } catch { break }
             }
         }
@@ -391,86 +387,36 @@ struct FoxModulesView: View {
         }
     }
 
-    private func rows(_ c: FoxDisk.Catalog) -> some View {
-        let syncLive = FoxModules.running(c.sync)
-        let d = c.details
-        let input = relay.current
-        let source = c.input == nil ? "未安装" : FoxModules.inputState().0
-        let syncLabel = c.sync == nil ? "未安装" : d?.warning == true ? "需关注" :
-            c.transfer ? "传输中" : d?.connectionLabel ?? (syncLive ? "运行中" : "未运行")
-        let syncInfo = d.map { $0.target + " · " + ($0.transferring ? $0.speed : $0.scheduleStatus) }
-            ?? (c.transfer ? "近 12 秒有传输记录" : "查看调度与传输队列")
-        let imeInfo = settings.config.map { $0.schemeLabel + " · \($0.pageSize) 选 · " + $0.traditionalLabel }
-            ?? (c.input == nil ? "系统输入源设置" : "查看输入偏好")
-        return GlassEffectContainer(spacing: 5) {
-            VStack(spacing: 10) {
-                card(name: "心狐同步", icon: "arrow.triangle.2.circlepath", app: c.sync,
-                     state: syncLabel, detail: syncInfo, color: d?.warning == true ? .orange : sea,
-                     active: syncLive, button: c.sync == nil ? nil : "管理") { failure = nil; page = .sync }
-                card(name: "心狐输入法", icon: "keyboard", app: c.input,
-                     state: input.flatMap { $0.active ? $0.title : nil } ?? source, detail: imeInfo,
-                     color: iris, active: c.input != nil, button: c.input == nil ? "键盘设置" : "管理") {
-                    failure = nil
-                    if c.input == nil { keyboardSettings() } else { page = .input }
-                }
-                ForEach(c.extensions, id: \.spec.id) { item in
-                    let running = FoxModules.running(item.app)
-                    let state = item.spec.app == nil ? "状态模块" :
-                        item.app == nil ? "未找到应用" : running ? "运行中" : "未运行"
-                    let info = item.report.map { note in
-                        "报告 · " + note.state.label + (note.message.map { " · " + $0 } ?? "")
-                    }
-                    card(name: item.spec.name, icon: "puzzlepiece.extension", app: item.app,
-                         state: item.warning ? "需关注" : state,
-                         detail: item.issue ?? info ?? "尚无状态快照",
-                         color: item.warning ? .orange : sea, active: item.warning || running,
-                         button: item.spec.allowOpen == true && item.app != nil ? "打开应用" : nil) {
-                        confirm = item.app
-                    }
-                }
-            }
+    private func placeholder(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        VStack(spacing: 9) {
+            Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(title).font(.system(size: 14, weight: .semibold))
+            Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity).frame(height: 230)
     }
 
-    private func card(name: String, icon: String, app: FoxDisk.App?, state: String, detail: String,
-                      color: Color, active: Bool, button: String?, action: @escaping () -> Void) -> some View {
-        let tint = active ? color : Color.secondary
-        let text = (app?.version.isEmpty == false ? "v" + (app?.version ?? "") + "  ·  " : "") + detail
-        return HStack(spacing: 11) {
-            Group {
-                if let app {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path)).resizable().scaledToFit()
-                } else {
-                    Image(systemName: icon).font(.system(size: 21)).foregroundStyle(color)
+    @ViewBuilder private func extensions(_ c: FoxDisk.Catalog) -> some View {
+        if c.extensions.isEmpty {
+            placeholder("puzzlepiece.extension", "暂无本地扩展", "将扩展的 JSON 定义文件放进模块目录，\n心狐管理会自动载入。")
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(c.extensions, id: \.spec.id) { item in
+                        extensionRow(item)
+                        if item.spec.id != c.extensions.last?.spec.id { FoxRule() }
+                    }
                 }
-            }.frame(width: 43, height: 43).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 7) {
-                    Text(verbatim: name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    Text(verbatim: state).font(.system(size: 10.5, weight: .medium))
-                        .padding(.horizontal, 7).padding(.vertical, 3).foregroundStyle(tint)
-                        .background(tint.opacity(0.11), in: Capsule()).fixedSize()
-                }
-                Text(verbatim: text).font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.tail).help(text)
-            }
-            Spacer(minLength: 0)
-            if let button {
-                Button(button, action: action).buttonStyle(.glass).controlSize(.small).fixedSize()
-            }
+            }.frame(height: min(CGFloat(c.extensions.count * 62 + 1), 278))
         }
-        .padding(.horizontal, 13).frame(maxWidth: .infinity, minHeight: 80)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
-    }
-
-    private func footer(_ c: FoxDisk.Catalog) -> some View {
+        FoxRule()
         HStack(spacing: 9) {
             if c.invalid > 0 {
                 Label("\(c.invalid) 项未载入", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     .help("请检查模块目录权限、定义文件格式和数量限制")
             } else {
-                Label("本地扩展 \(c.extensions.count)", systemImage: "puzzlepiece.extension")
-                    .foregroundStyle(.secondary)
+                Text("已载入 \(c.extensions.count) 项").foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if let doc = Bundle.main.url(forResource: "MODULES", withExtension: "md") {
@@ -481,9 +427,38 @@ struct FoxModulesView: View {
                 NSPasteboard.general.clearContents()
                 copied = NSPasteboard.general.setString(FoxDisk.folder.path, forType: .string)
             }.help(FoxDisk.folder.path)
-        }
-        .font(.system(size: 12, weight: .medium))
-        .controlSize(.small).buttonStyle(.glass).padding(.horizontal, 4)
+        }.font(.system(size: 12)).controlSize(.small)
+    }
+
+    private func extensionRow(_ item: FoxDisk.Item) -> some View {
+        let running = FoxModules.running(item.app)
+        let state = item.spec.app == nil ? "状态模块" : item.app == nil ? "未找到应用" : running ? "运行中" : "未运行"
+        let info = item.report.map { $0.state.label + ($0.message.map { " · " + $0 } ?? "") }
+        let version = item.app.map { $0.version.isEmpty ? "" : $0.version + " · " } ?? ""
+        let detail = version + (item.issue ?? info ?? "尚无状态快照")
+        return HStack(spacing: 10) {
+            Group {
+                if let app = item.app {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: app.url.path)).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "puzzlepiece.extension").font(.system(size: 18)).foregroundStyle(.secondary)
+                }
+            }.frame(width: 30, height: 30).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Text(verbatim: item.spec.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(item.warning ? "需关注" : state).font(.system(size: 11.5))
+                        .foregroundStyle(item.warning ? Color.orange : .secondary).fixedSize()
+                }
+                Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .lineLimit(1).help(detail)
+            }
+            Spacer(minLength: 0)
+            if item.spec.allowOpen == true && item.app != nil {
+                Button("打开") { confirm = item.app }.controlSize(.small).fixedSize()
+                    .accessibilityLabel("打开" + item.spec.name)
+            }
+        }.frame(maxWidth: .infinity).frame(height: 61)
     }
 
     private func launch(_ app: FoxDisk.App) {

@@ -29,40 +29,63 @@ struct SyncReport: Decodable, Sendable {
     }
 }
 
-private let teal = Color(red: 0, green: 0.51, blue: 0.49)
-private let violet = Color(red: 0.41, green: 0.37, blue: 0.88)
+/// An application and its primary actions share one compact, flat header.
+private struct IntegrationHeader: View {
+    let name, version, icon, detail, settings: String
+    let shortcut: () -> Void
+    let shortcutName: String
+    let open: () -> Void
 
-private extension View {
-    func sheetSurface() -> some View {
-        padding(13).frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(FoxStyle.accent)
+                .frame(width: 24).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(name).font(.system(size: 14, weight: .semibold))
+                    if !version.isEmpty {
+                        Text(verbatim: version).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    }
+                }
+                Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .lineLimit(1).help(detail)
+            }
+            Spacer(minLength: 0)
+            Button(shortcutName, action: shortcut)
+                .controlSize(.small).fixedSize()
+            Button(action: open) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 24, height: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(settings).help(settings)
+        }
     }
 }
 
 @MainActor
 struct SyncDetail: View {
+    let version: String
     let report: SyncReport?
-    let live: Bool
+    let live, recent: Bool
     let open: (FoxModules.Destination) -> Void
     @AppStorage("sync.integrated") private var integrated = false
 
-    private func metric(_ label: String, _ val: String) -> some View {
-        VStack(spacing: 3) {
-            Text(val).font(.system(size: 18, weight: .semibold, design: .rounded)).monospacedDigit()
-            Text(label).font(.caption).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+    private var connection: String {
+        guard let d = report else { return live ? "等待同步状态" : "同步未运行" }
+        if d.connectionLabel.contains(d.target) { return d.connectionLabel }
+        return d.target + " · " + d.connectionLabel
     }
-    private func line(_ title: String, _ value: String, _ warn: Bool = false) -> some View {
-        HStack {
-            Text(title).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).foregroundStyle(warn ? Color.orange : .primary).lineLimit(1).help(value)
-        }.font(.system(size: 12.5, weight: .medium))
+
+    private var schedule: String {
+        guard let d = report else { return "—" }
+        if d.scheduleRunning { return "正在检查" }
+        if d.scheduleStatus.hasPrefix("自动同步") { return String(d.scheduleStatus.dropFirst(4)) }
+        return d.scheduleStatus
     }
-    private func nav(_ title: String, _ page: FoxModules.Destination) -> some View {
-        Button { open(page) } label: { Text(title).frame(maxWidth: .infinity) }
-            .buttonStyle(.glass).controlSize(.small)
-    }
+
     private var visible: Binding<Bool> {
         Binding(get: { !integrated }, set: { value in
             integrated = !value
@@ -72,69 +95,103 @@ struct SyncDetail: View {
         })
     }
 
-    var body: some View {
-        VStack(spacing: 10) {
-            VStack(spacing: 12) {
-                HStack {
-                    Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(teal)
-                    if let d = report {
-                        Text("\(d.target) · \(d.connectionLabel)").font(.headline).lineLimit(1)
-                    } else { Text(live ? "等待同步状态" : "同步未运行").font(.headline) }
-                    Spacer(minLength: 2)
-                    Button("快捷面板") { open(.quick) }.buttonStyle(.glassProminent).controlSize(.small)
-                        .tint(teal).help("打开原菜单，可暂停自动同步、检查项目和管理上传")
-                }
-                if let d = report {
-                    HStack(spacing: 0) {
-                        metric("项目", d.projectCount.map(String.init) ?? "—")
-                        Divider().frame(height: 26)
-                        metric("待处理", d.pendingCount.map(String.init) ?? "—")
-                        Divider().frame(height: 26)
-                        metric("传输任务", String(d.transferCount))
-                    }
-                    if d.transferring {
-                        HStack {
-                            if let fraction = d.progress {
-                                ProgressView(value: max(0, min(1, fraction))).tint(teal)
-                                Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                            } else { Text("传输中"); Spacer() }
-                            Text(d.speed)
-                        }.font(.caption).monospacedDigit()
-                    } else if d.projectCount == nil || d.pendingCount == nil {
-                        Text("打开快捷面板刷新项目和队列").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                HStack(spacing: 7) {
-                    nav("总览", .overview); nav("项目", .projects); nav("队列", .queue); nav("策略", .strategy)
-                }
-            }.sheetSurface()
-            if let d = report {
-                VStack(spacing: 9) {
-                    line("自动同步", d.scheduleRunning ? "正在检查" : d.scheduleStatus, d.scheduleError)
-                    line("上次检查", d.checked)
-                    line("登录时启动", d.loginNeedsApproval ? "等待系统允许" : (d.login ? "已开启" : "已关闭"), d.loginNeedsApproval)
-                    if d.scheduleError || d.transferError {
-                        line("需要检查", d.scheduleError ? "调度异常，请查看同步总览" : "传输异常，请查看队列", true)
-                    }
-                }.sheetSurface()
-            }
-            HStack {
-                Toggle("显示同步独立图标", isOn: visible).toggleStyle(.switch).controlSize(.small)
-                    .disabled(report == nil && !integrated)
-                Spacer()
-                Text(report.map { $0.trayVisible ? "独立显示" : "已合并" } ?? "等待连接")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.padding(.horizontal, 7).help("关闭后只显示心狐管理。退出管理器时，同步会恢复独立图标。")
+    private func metric(_ label: String, _ val: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(val?.formatted() ?? "—").font(.system(size: 22, weight: .semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.65)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func line(_ title: String, _ value: String, _ warn: Bool = false) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary).fixedSize()
+            Spacer(minLength: 6)
+            Text(value).foregroundStyle(warn ? Color.orange : .primary).lineLimit(1).help(value)
+        }.frame(height: 21).accessibilityElement(children: .combine)
+    }
+
+    private func nav(_ title: String, _ symbol: String, _ page: FoxModules.Destination) -> some View {
+        Button { open(page) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(title)
+            }.frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
+        }.buttonStyle(.plain).font(.system(size: 12.5, weight: .medium))
+            .accessibilityLabel(title).help("在心狐同步中打开" + title)
+    }
+
+    @ViewBuilder private var activity: some View {
+        if let d = report, d.transferring {
+            HStack(spacing: 8) {
+                if let fraction = d.progress {
+                    let p = max(0, min(1, fraction))
+                    ProgressView(value: p).progressViewStyle(.linear).tint(FoxStyle.accent)
+                        .accessibilityLabel("传输进度")
+                    Text(p.formatted(.percent.precision(.fractionLength(0))))
+                } else { Text("正在传输"); Spacer() }
+                Text(d.speed)
+            }.monospacedDigit()
+        } else if recent {
+            Text("近 12 秒有传输记录")
+        } else if !live {
+            Text("打开快捷面板以启动同步")
+        } else if report?.projectCount == nil || report?.pendingCount == nil {
+            Text("打开快捷面板刷新项目和队列")
+        } else {
+            Text("当前没有传输任务")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            IntegrationHeader(name: "心狐同步", version: version, icon: "arrow.triangle.2.circlepath",
+                              detail: connection, settings: "同步设置", shortcut: { open(.quick) },
+                              shortcutName: "快捷面板", open: { open(.settings) })
+            FoxRule()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    metric("项目", report?.projectCount)
+                    metric("待处理", report?.pendingCount)
+                    metric("传输任务", report?.transferCount)
+                }
+                activity.font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 16)
+            }
+            FoxRule()
+            VStack(spacing: 8) {
+                line("自动同步", schedule, report?.scheduleError == true)
+                line("上次检查", report?.checked ?? "—")
+                line("登录时启动", report.map { $0.loginNeedsApproval ? "等待系统允许" : ($0.login ? "已开启" : "已关闭") } ?? "—",
+                     report?.loginNeedsApproval == true)
+                if let d = report, d.scheduleError || d.transferError {
+                    line("需要检查", d.scheduleError ? "调度异常，请查看同步总览" : "传输异常，请查看队列", true)
+                }
+                Toggle(isOn: visible) {
+                    HStack {
+                        Text("显示同步独立图标")
+                        Spacer()
+                        Text(report.map { $0.trayVisible ? "独立显示" : "已合并" } ?? "等待连接")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }.font(.system(size: 13))
+                }.toggleStyle(.switch).controlSize(.small).frame(height: 22)
+                    .disabled(report == nil && !integrated)
+                    .help("关闭后只显示心狐管理。退出管理器时，同步会恢复独立图标。")
+            }
+            FoxRule()
+            HStack(spacing: 0) {
+                nav("总览", "rectangle.grid.2x2", .overview)
+                nav("项目", "folder", .projects)
+                nav("队列", "list.bullet", .queue)
+                nav("策略", "clock.arrow.circlepath", .strategy)
+            }
+        }.font(.system(size: 13))
     }
 }
 
 extension InputMode {
     var title: String { label == "中" ? "中文" : label == "英" ? "英文" : "越南语" }
-}
-extension InputConfig {
-    var schemeLabel: String { Self.schemeChoices.first { $0.key == scheme }?.label ?? "自定义" }
-    var traditionalLabel: String { Self.traditionalChoices.first { $0.key == traditionalVariant }?.label ?? "自定义" }
 }
 
 @MainActor @Observable
@@ -181,99 +238,96 @@ final class InputPreferences {
 
 @MainActor
 struct InputDetail: View {
-    let settings: InputPreferences
-    let mode: InputMode?
+    let version: String
     let source: String
-    let keyboard: () -> Void
+    let settings: InputPreferences
+    let keyboard, open: () -> Void
+    @ObservedObject private var relay = ModeRelay.shared
     @State private var tab = 0
+
+    private var current: String {
+        guard let mode = relay.current else { return source }
+        let language = mode.active ? mode.title : source
+        return language + (mode.cloud ? " · 云联想已启用" : " · 云联想未启用")
+    }
 
     private func binding<T>(_ value: T, _ change: @escaping (T) -> InputChange) -> Binding<T> {
         Binding(get: { value }, set: { settings.save(change($0)) })
     }
+
     private func choice(_ title: String, _ value: String, _ options: [(key: String, label: String)],
                         _ change: @escaping (String) -> InputChange) -> some View {
         HStack {
-            Text(title)
+            Text(title).accessibilityHidden(true)
             Spacer()
             Picker(title, selection: binding(value, change)) {
                 if !options.contains(where: { $0.key == value }) { Text("自定义").tag(value) }
                 ForEach(options, id: \.key) { opt in Text(opt.label).tag(opt.key) }
-            }.labelsHidden().pickerStyle(.menu).frame(width: 155)
-        }
+            }.labelsHidden().pickerStyle(.menu).frame(width: 154, alignment: .trailing)
+        }.frame(height: 24)
     }
+
     private func toggle(_ label: String, _ flag: Bool, _ change: @escaping (Bool) -> InputChange) -> some View {
-        HStack { Text(label); Spacer(minLength: 3); Toggle(label, isOn: binding(flag, change)).labelsHidden() }
-            .frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+        Toggle(isOn: binding(flag, change)) {
+            Text(label).font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading)
+        }.toggleStyle(.switch).controlSize(.small).frame(height: 24)
     }
-    private func prefs(_ c: InputConfig) -> some View {
-        VStack(spacing: 9) {
-            Picker("输入法选项", selection: $tab) {
-                Text("常用").tag(0)
-                Text("切换").tag(1)
-                Text("模糊音 \(c.fuzzy.values.filter { $0 }.count)").tag(2)
-            }.pickerStyle(.segmented).labelsHidden().controlSize(.regular)
+
+    @ViewBuilder private func preferences(_ c: InputConfig) -> some View {
+        Picker("输入法选项", selection: $tab) {
+            Text("常用").tag(0)
+            Text("切换").tag(1)
+            Text("模糊音 \(c.fuzzy.values.filter { $0 }.count)").tag(2)
+        }.pickerStyle(.segmented).labelsHidden().controlSize(.regular).frame(maxWidth: .infinity)
+
+        VStack(spacing: 10) {
             if tab == 0 {
                 choice("拼音方案", c.scheme, InputConfig.schemeChoices, InputChange.scheme)
                 choice("输出字形", c.traditionalVariant, InputConfig.traditionalChoices, InputChange.traditionalVariant)
                 choice("候选窗外观", c.appearance, InputConfig.appearanceChoices, InputChange.appearance)
                 HStack {
-                    Text("每页候选")
+                    Text("每页候选").accessibilityHidden(true)
                     Spacer()
                     Stepper("\(c.pageSize) 个", value: binding(c.pageSize, InputChange.pageSize), in: 1...10)
-                        .monospacedDigit()
-                }
+                        .monospacedDigit().accessibilityLabel("每页候选")
+                }.frame(height: 24)
                 toggle("全角标点", c.fullWidthPunctuation, InputChange.fullWidthPunctuation)
             } else if tab == 1 {
                 toggle("内置英文模式", c.englishMode, InputChange.englishMode)
-                toggle("单击 Shift 切换中英文", c.shiftSwitch, InputChange.shiftSwitch)
-                    .disabled(!c.englishMode)
-                toggle("默认使用英文", c.defaultEnglish, InputChange.defaultEnglish)
-                    .disabled(!c.modePolicyEnabled)
-                toggle("按应用记忆中英文", c.rememberModePerApp, InputChange.rememberModePerApp)
-                    .disabled(!c.modePolicyEnabled)
+                toggle("单击 Shift 切换中英文", c.shiftSwitch, InputChange.shiftSwitch).disabled(!c.englishMode)
+                toggle("默认使用英文", c.defaultEnglish, InputChange.defaultEnglish).disabled(!c.modePolicyEnabled)
+                toggle("按应用记忆中英文", c.rememberModePerApp, InputChange.rememberModePerApp).disabled(!c.modePolicyEnabled)
                 HStack {
                     Text("双击 Shift 切换越南语")
                     Spacer()
                     Text(c.vietnameseSwitch ? "已开启" : "已关闭")
-                }.foregroundStyle(.secondary).font(.caption)
+                }.foregroundStyle(.secondary).frame(height: 24).accessibilityElement(children: .combine)
             } else {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 28), GridItem(.flexible())], spacing: 10) {
                     ForEach(InputConfig.fuzzyChoices, id: \.key) { opt in
-                        toggle(opt.label, c.fuzzy[opt.key] == true) { .fuzzy(opt.key, $0) }.padding(.horizontal, 4)
+                        toggle(opt.label, c.fuzzy[opt.key] == true) { .fuzzy(opt.key, $0) }
                     }
                 }
             }
-        }.sheetSurface()
+        }
+        FoxRule()
+        toggle("显示输入法独立图标", c.menubarIndicator, InputChange.menubarIndicator)
+            .help("关闭后仍可在输入法页面查看当前模式，系统输入源菜单保持可用。")
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Text(mode.flatMap { $0.active ? $0.label : nil } ?? "拼")
-                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(violet)
-                    .frame(width: 38, height: 38).background(violet.opacity(0.13), in: .rect(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(mode.flatMap { $0.active ? "正在使用" + $0.title : nil } ?? source).font(.headline)
-                    if let mode {
-                        Label(mode.cloud ? "云联想已启用" : "云联想未启用", systemImage: mode.cloud ? "cloud.fill" : "icloud.slash")
-                            .foregroundStyle(.secondary).font(.caption)
-                    } else {
-                        Text("等待输入法报告模式").foregroundStyle(.secondary).font(.caption)
-                    }
-                }
-                Spacer()
-                Button("系统输入源", action: keyboard).buttonStyle(.glass)
-            }.sheetSurface()
+        VStack(alignment: .leading, spacing: 14) {
+            IntegrationHeader(name: "心狐输入法", version: version, icon: "keyboard", detail: current,
+                              settings: "完整设置", shortcut: keyboard, shortcutName: "系统输入源", open: open)
+            FoxRule()
             if let c = settings.config {
-                prefs(c)
-                toggle("显示输入法独立图标", c.menubarIndicator, InputChange.menubarIndicator)
-                    .padding(.horizontal, 7)
-                    .help("关闭后在心狐管理图标位置显示中、英或越。系统输入源菜单仍然保留。")
+                preferences(c).disabled(settings.saving)
+            } else if settings.issue == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 225)
             }
             if let issue = settings.issue {
-                Text(issue).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                Text(issue).font(.system(size: 12)).foregroundStyle(.orange).lineLimit(2)
             }
-        }.toggleStyle(.switch).controlSize(.small).disabled(settings.saving)
-         .font(.system(size: 13, weight: .medium))
+        }.controlSize(.small).font(.system(size: 13))
     }
 }

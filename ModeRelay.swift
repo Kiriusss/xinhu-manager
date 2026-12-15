@@ -25,7 +25,6 @@ struct InputMode: Equatable, Sendable {
 @MainActor
 final class ModeRelay: ObservableObject {
     static let shared = ModeRelay()
-    var changed: (() -> Void)?
     @Published private(set) var current: InputMode?
 
     private nonisolated static let inputID = "app.qingjian.inputmethod"
@@ -111,6 +110,5 @@ final class ModeRelay: ObservableObject {
     private func setCurrent(_ value: InputMode?) {
         guard current != value else { return }
         current = value
-        changed?()
     }
 }

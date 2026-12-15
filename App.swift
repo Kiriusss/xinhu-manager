@@ -66,6 +66,8 @@ private actor Meter {
 
 @MainActor
 final class Monitor: ObservableObject {
+    @Published var destination: PanelDestination?
+    @Published var panelOpen = false
     @Published var engine = EngineSnapshot()
     @Published var data = Readings()
     @Published var selection = Options.saved
@@ -128,7 +130,7 @@ final class Monitor: ObservableObject {
                 engine = snap
                 checked = true
                 updated?()
-                let interval = working != nil || snap.busy ? 1 : (expanded || strip != .icon ? 2 : (snap.running ? 5 : 12))
+                let interval = working != nil || snap.busy ? 1 : (expanded || strip != .compact ? 2 : 3)
                 do { try await Task.sleep(for: .seconds(interval), tolerance: .milliseconds(150)) }
                 catch { return }
             }
@@ -295,12 +297,11 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         button.setAccessibilityLabel("心狐管理")
         button.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        button.imagePosition = .imageLeading
+        button.imagePosition = .imageOnly
         pop.behavior = .transient
         pop.delegate = self
         pop.animates = true
         ctl.updated = { [weak self] in self?.drawStatus() }
-        ModeRelay.shared.changed = { [weak self] in self?.drawStatus() }
         ModeRelay.shared.start()
         if CommandLine.arguments.contains("--resume-awake"), !ctl.keepingAwake { ctl.toggleKeepAwake() }
         drawStatus()
@@ -318,7 +319,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let b = item.button else { return }
         let e = ctl.engine
         let modules = FoxModules.summary()
-        let state = BarSnapshot(ctl, warning: modules.warning, transfer: FoxModules.transferring)
+        let state = BarSnapshot(ctl)
         if state != last {
             b.image = state.image()
             last = state
@@ -329,11 +330,8 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         心狐管理  ·  CPU \(n(d.usage.cpuPercent))%   内存 \(n(d.usage.usedGiB)) GiB
         ↑ \(speedText(d.usage.networkTxBps))   ↓ \(speedText(d.usage.networkRxBps))
         P  PSVR \(n(d.sensors.psvrWatts)) W   G  GPU \(n(d.gpuW)) W
-        Qwen4  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules.text)
+        Qwen4  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules)
         """
-        if let mode = ModeRelay.shared.current, mode.active {
-            summary += "\n输入法  ·  \(mode.label)    云联想\(mode.cloud ? "已开启" : "已关闭")"
-        }
         if ctl.keepingAwake { summary += "\n保持唤醒已开启 · 点击面板左上角图标可关闭" }
         if b.toolTip != summary { b.toolTip = summary }
         b.setAccessibilityValue(summary)
@@ -359,9 +357,19 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if ctl.engine.running && !ctl.engine.released && !ctl.busy && ctl.engine.active == 0 {
                 _ = row("释放模型内存", #selector(releaseModel))
             }
+            let processes = NSMenu()
+            for option in ResourceOrder.allCases {
+                let action = processes.addItem(withTitle: option.menuLabel, action: #selector(processPage(_:)), keyEquivalent: "")
+                action.target = self
+                action.tag = option.rawValue
+            }
+            let processItem = NSMenuItem(title: "进程管理", action: nil, keyEquivalent: "")
+            processItem.submenu = processes
+            menu.addItem(processItem)
+            menu.addItem(.separator())
             _ = row("同步快捷面板", #selector(syncPanel))
             _ = row("心狐输入法设置", #selector(inputSettings))
-            _ = row("模块与菜单栏图标", #selector(modulePage))
+            _ = row("本地扩展", #selector(modulePage))
             menu.addItem(.separator())
             _ = row("复制连接配置", #selector(copyConfig))
             _ = row("查看服务日志", #selector(logs))
@@ -392,15 +400,24 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ctl.toggleKeepAwake()
         if !ctl.wakeError.isEmpty { show() }
     }
-    @objc private func modulePage() {
-        UserDefaults.standard.set(3, forKey: "panel.page")
+    @objc private func processPage(_ sender: NSMenuItem) {
+        ctl.destination = .processes(ResourceOrder(rawValue: sender.tag) ?? .cpu)
         show()
     }
-    @objc private func syncPanel() { FoxModules.open(.quick) { [weak self] in self?.modulePage() } }
-    @objc private func inputSettings() { FoxModules.open(.inputSettings) { [weak self] in self?.modulePage() } }
+    @objc private func modulePage() {
+        ctl.destination = .extensions
+        show()
+    }
+    private func openTab(_ id: Int) {
+        ctl.destination = nil
+        UserDefaults.standard.set(id, forKey: "panel.page")
+        show()
+    }
+    @objc private func syncPanel() { FoxModules.open(.quick) { [weak self] in self?.openTab(3) } }
+    @objc private func inputSettings() { FoxModules.open(.inputSettings) { [weak self] in self?.openTab(4) } }
     @objc private func releaseModel() { ctl.releaseMemory() }
     @objc private func logs() { ctl.logs() }
-    @objc private func style(_ sender: NSMenuItem) { ctl.strip = Strip(rawValue: sender.tag) ?? .icon }
+    @objc private func style(_ sender: NSMenuItem) { ctl.strip = Strip(rawValue: sender.tag) ?? .compact }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func copyConfig() { ctl.connection() }
     @objc private func show() {
@@ -414,8 +431,10 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         pop.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         pop.contentViewController?.view.window?.makeKey()
     }
-    func popoverWillShow(_ notification: Notification) { ctl.startPolling(expanded: true) }
+    func popoverWillShow(_ notification: Notification) { ctl.panelOpen = true; ctl.startPolling(expanded: true) }
     func popoverDidClose(_ notification: Notification) {
+        ctl.panelOpen = false
+        ctl.destination = nil
         ctl.startPolling(expanded: false)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(12))
