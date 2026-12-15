@@ -1,0 +1,427 @@
+import AppKit
+import SwiftUI
+import ServiceManagement
+import IOKit.pwr_mgt
+
+let serviceBase = "http://127.0.0.1:8000/v1"
+let serviceModel = "qwen4-35b-a3b"
+private let home = FileManager.default.homeDirectoryForCurrentUser
+private let logURL = home.appendingPathComponent(".local/state/qwen4-splash/server.log")
+
+struct Options: Equatable {
+    static let contexts = ["128K", "256K", "384K", "512K"]
+    static let levels = ["off", "low", "high", "xhigh"]
+    static let names = ["关闭", "低", "高", "极高"]
+    var context: String
+    var effort: String
+    static var saved: Self {
+        let prefs = UserDefaults.standard
+        let old = UserDefaults(suiteName: "local.kirius.qwen-server")
+        let c = prefs.string(forKey: "splash.context") ?? old?.string(forKey: "splash.context") ?? ""
+        let e = prefs.string(forKey: "splash.effort") ?? old?.string(forKey: "splash.effort") ?? ""
+        return Self(context: contexts.contains(c) ? c : "128K",
+                    effort: levels.contains(e) ? e : "off")
+    }
+    func persist() {
+        UserDefaults.standard.set(context, forKey: "splash.context")
+        UserDefaults.standard.set(effort, forKey: "splash.effort")
+    }
+}
+
+struct Readings: Sendable {
+    var usage = MacUsage()
+    var sensors = SensorValues()
+    var cpuW, gpuW, systemW, cpuC, gpuC: Double?
+    var cpuLine = [Double]()
+    var gpuLine = [Double]()
+}
+
+private actor Meter {
+    private let util = MacUsageMeter()
+    private lazy var sensors = MacSensors()
+    private var values = Readings()
+    private var last = Date.distantPast
+
+    func read(full: Bool) -> Readings {
+        let now = Date()
+        if now.timeIntervalSince(last) < 0.75 && (!full || values.cpuC != nil) { return values }
+        if now.timeIntervalSince(last) > 30 {
+            values.cpuLine = []
+            values.gpuLine = []
+        }
+        last = now
+        let s = sensors.sample(full: full)
+        values.sensors = s
+        values.usage = util.sample()
+        values.cpuW = s.cpuWatts
+        values.gpuW = s.gpuWatts
+        values.systemW = s.systemWatts
+        values.cpuC = s.cpuCelsius
+        values.gpuC = s.gpuCelsius
+        if let value = values.usage.cpuPercent { values.cpuLine = Array(values.cpuLine.suffix(35)) + [value] }
+        if let value = values.usage.gpuPercent { values.gpuLine = Array(values.gpuLine.suffix(35)) + [value] }
+        return values
+    }
+}
+
+@MainActor
+final class Monitor: ObservableObject {
+    @Published var engine = EngineSnapshot()
+    @Published var data = Readings()
+    @Published var selection = Options.saved
+    @Published var working: String?
+    @Published var error: String?
+    @Published var feedback = ""
+    @Published var checked = false
+    @Published var login = SMAppService.mainApp.status
+    @Published var strip = Strip(rawValue: UserDefaults.standard.object(forKey: "status.variant") as? Int ?? 3) ?? .full {
+        didSet {
+            UserDefaults.standard.set(strip.rawValue, forKey: "status.variant")
+            updated?()
+            startPolling(expanded: expanded)
+        }
+    }
+    var updated: (() -> Void)?
+    private let meter = Meter()
+    private var polling: Task<Void, Never>?
+    private var toast: Task<Void, Never>?
+    private var expanded = false
+    private var epoch = 0
+    private var actual = Options.saved
+    private var transition: Task<Void, Never>?
+    var dirty: Bool { actual != selection }
+    var busy: Bool { !checked || working != nil || engine.busy || engine.conflict }
+    var title: String {
+        if let working { return engine.busy && working != "正在停止" ? engine.state : working }
+        if !checked { return "连接中" }
+
+        return engine.state
+    }
+    var statusColor: Color {
+        if engine.conflict || engine.busy || working != nil { return .orange }
+        if engine.released { return .blue }
+        return engine.running ? .green : .secondary
+    }
+
+    func startPolling(expanded: Bool) {
+        self.expanded = expanded
+        if expanded { login = SMAppService.mainApp.status }
+        polling?.cancel()
+        epoch &+= 1
+        let key = epoch
+        polling = Task {
+            var cycle = 0
+            while !Task.isCancelled {
+                let hardware = await meter.read(full: expanded)
+                let poll = expanded || working != nil || !checked || engine.busy || engine.running || cycle % 3 == 0
+                let snap = poll ? await EngineSnapshot.fetch() : engine
+                cycle &+= 1
+                guard !Task.isCancelled, key == epoch else { return }
+                data = hardware
+                if working == nil && snap.running && !snap.busy,
+                   let c = snap.context, let e = snap.effort,
+                   Options.contexts.contains(c), Options.levels.contains(e) {
+                    let next = Options(context: c, effort: e)
+                    if !dirty { selection = next }
+                    actual = next
+                }
+                engine = snap
+                checked = true
+                updated?()
+                let interval = working != nil || snap.busy ? 1 : (expanded || strip != .icon ? 2 : (snap.running ? 5 : 12))
+                do { try await Task.sleep(for: .seconds(interval), tolerance: .milliseconds(150)) }
+                catch { return }
+            }
+        }
+    }
+
+    func reset() { selection = actual; error = nil }
+
+    func change(start: Bool) {
+        guard !busy, transition == nil else { return }
+        let stopFirst = engine.running
+        let choice = selection
+        guard stopFirst || start else { return }
+        error = nil
+        working = stopFirst ? "正在停止" : "正在启动"
+        updated?()
+        startPolling(expanded: expanded)
+        transition = Task {
+            defer {
+                working = nil
+                transition = nil
+                checked = false
+                startPolling(expanded: expanded)
+            }
+            do {
+                if stopFirst { try await Self.script("stop-qwen4-splash.sh", []) }
+                if start {
+                    working = "正在启动"
+                    try await Self.script("start-qwen4-splash.sh", [choice.context, choice.effort])
+                    actual = choice
+                    choice.persist()
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private nonisolated static func script(_ name: String, _ args: [String]) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = home.appendingPathComponent("scripts/" + name)
+            proc.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            env["HOME"] = home.path
+            env["PATH"] = "\(home.path)/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            env["LANG"] = "zh_CN.UTF-8"
+            proc.environment = env
+            let pipe = Pipe()
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            try proc.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else {
+                let line = String(decoding: output.suffix(2048), as: UTF8.self)
+                    .split(separator: "\n").last.map(String.init) ?? "请打开日志查看详情。"
+                throw NSError(domain: "QwenLocal", code: Int(proc.terminationStatus),
+                              userInfo: [NSLocalizedDescriptionKey: line])
+            }
+        }.value
+    }
+
+    func copy(_ text: String, _ result: String) {
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(text, forType: .string) else { return }
+        toast?.cancel()
+        feedback = result
+        toast = Task {
+            do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
+            feedback = ""
+        }
+    }
+    func releaseMemory() {
+        guard !busy && engine.running && !engine.released && engine.active == 0 else { return }
+        working = "释放中"
+        error = nil
+        Task {
+            do { try await EngineSnapshot.releaseWeights() }
+            catch { self.error = "暂时无法释放，请等当前请求结束后重试。" }
+            working = nil
+            startPolling(expanded: expanded)
+        }
+    }
+    func connection() {
+        copy("OPENAI_BASE_URL=\(serviceBase)\nOPENAI_API_KEY=local\nOPENAI_MODEL=\(serviceModel)", "连接配置已复制")
+    }
+    func logs() {
+        if !NSWorkspace.shared.open(logURL) { NSWorkspace.shared.activateFileViewerSelecting([logURL]) }
+    }
+    func models() { NSWorkspace.shared.open(home.appendingPathComponent(".local/share/qwen4-splash/models")) }
+    @Published private var wakeAssertion: IOPMAssertionID?
+    @Published private(set) var wakeError = ""
+    var keepingAwake: Bool { wakeAssertion != nil }
+
+    func toggleKeepAwake() {
+        wakeError = ""
+        defer { updated?() }
+        if let id = wakeAssertion {
+            if IOPMAssertionRelease(id) == kIOReturnSuccess {
+                wakeAssertion = nil
+            } else {
+                wakeError = "未能关闭保持唤醒，请重试。"
+            }
+            return
+        }
+        var id = IOPMAssertionID(0)
+        let status = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                                                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                                 "心狐管理 · 保持唤醒" as CFString, &id)
+        if status == kIOReturnSuccess {
+            wakeAssertion = id
+        } else {
+            wakeError = "系统未能开启保持唤醒，请重试。"
+        }
+    }
+
+    func releaseWake() {
+        if let id = wakeAssertion { IOPMAssertionRelease(id); wakeAssertion = nil }
+    }
+
+    func toggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default: try service.register()
+            }
+            login = service.status
+            UserDefaults.standard.set(login.rawValue, forKey: "launchRegistration")
+            if login == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } catch { self.error = "未更改登录项。\(error.localizedDescription)" }
+    }
+}
+
+@main @MainActor
+enum XinhuMain {
+    static let delegate = MenuDelegate()
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.delegate = delegate
+        app.run()
+    }
+}
+
+@MainActor
+final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private let ctl = Monitor()
+    private let pop = NSPopover()
+    private var item: NSStatusItem!
+    private var last: BarSnapshot?
+    func applicationDidFinishLaunching(_ note: Notification) {
+        if UserDefaults.standard.string(forKey: "splash.context") != ctl.selection.context { ctl.selection.persist() }
+        if CommandLine.arguments.contains("--register-manager"), [.notRegistered, .notFound].contains(SMAppService.mainApp.status) {
+            ctl.toggleLogin()
+        }
+        UserDefaults.standard.set(SMAppService.mainApp.status.rawValue, forKey: "launchRegistration")
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.autosaveName = "XinhuStatus"
+        guard let button = item.button else { return }
+        button.target = self
+        button.action = #selector(clicked(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.setAccessibilityLabel("心狐管理")
+        button.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        button.imagePosition = .imageLeading
+        pop.behavior = .transient
+        pop.delegate = self
+        pop.animates = true
+        ctl.updated = { [weak self] in self?.drawStatus() }
+        ModeRelay.shared.changed = { [weak self] in self?.drawStatus() }
+        ModeRelay.shared.start()
+        if CommandLine.arguments.contains("--resume-awake"), !ctl.keepingAwake { ctl.toggleKeepAwake() }
+        drawStatus()
+        ctl.startPolling(expanded: false)
+        if CommandLine.arguments.contains("--show") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.show() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        show()
+        return true
+    }
+    private func drawStatus() {
+        guard let b = item.button else { return }
+        let e = ctl.engine
+        let modules = FoxModules.summary()
+        let state = BarSnapshot(ctl, warning: modules.warning, transfer: FoxModules.transferring)
+        if state != last {
+            b.image = state.image()
+            last = state
+        }
+        let d = ctl.data
+        func n(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "—" }
+        var summary = """
+        心狐管理  ·  CPU \(n(d.usage.cpuPercent))%   内存 \(n(d.usage.usedGiB)) GiB
+        ↑ \(speedText(d.usage.networkTxBps))   ↓ \(speedText(d.usage.networkRxBps))
+        P  PSVR \(n(d.sensors.psvrWatts)) W   G  GPU \(n(d.gpuW)) W
+        Qwen4  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules.text)
+        """
+        if let mode = ModeRelay.shared.current, mode.active {
+            summary += "\n输入法  ·  \(mode.label)    云联想\(mode.cloud ? "已开启" : "已关闭")"
+        }
+        if ctl.keepingAwake { summary += "\n保持唤醒已开启 · 点击面板左上角图标可关闭" }
+        if b.toolTip != summary { b.toolTip = summary }
+        b.setAccessibilityValue(summary)
+    }
+
+    @objc private func clicked(_ button: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            pop.performClose(nil)
+            let menu = NSMenu()
+            func row(_ title: String, _ selector: Selector, _ key: String = "") -> NSMenuItem {
+                let m = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
+                m.target = self
+                return m
+            }
+            _ = row("显示心狐管理", #selector(show))
+            let wake = row("保持唤醒", #selector(toggleWake))
+            wake.state = ctl.keepingAwake ? .on : .off
+            if !ctl.busy && ctl.engine.active == 0 {
+                _ = row(ctl.engine.running ? "停止服务" : "启动服务", #selector(toggle))
+            }
+            menu.addItem(.separator())
+            if ctl.engine.running && !ctl.engine.released && !ctl.busy && ctl.engine.active == 0 {
+                _ = row("释放模型内存", #selector(releaseModel))
+            }
+            _ = row("同步快捷面板", #selector(syncPanel))
+            _ = row("心狐输入法设置", #selector(inputSettings))
+            _ = row("模块与菜单栏图标", #selector(modulePage))
+            menu.addItem(.separator())
+            _ = row("复制连接配置", #selector(copyConfig))
+            _ = row("查看服务日志", #selector(logs))
+            let list = NSMenu()
+            for variant in Strip.allCases {
+                let m = list.addItem(withTitle: variant.title, action: #selector(style(_:)), keyEquivalent: "")
+                m.tag = variant.rawValue
+                m.target = self
+                m.state = ctl.strip == variant ? .on : .off
+            }
+            let group = NSMenuItem(title: "菜单栏显示", action: nil, keyEquivalent: "")
+            group.submenu = list
+            menu.addItem(group)
+            menu.addItem(.separator())
+            _ = row("退出管理器", #selector(quit), "q")
+            item.menu = menu
+            button.performClick(nil)
+            item.menu = nil
+        } else if pop.isShown { pop.performClose(nil) } else { show() }
+    }
+    @objc private func toggle() {
+        guard ctl.engine.active == 0 else { show(); return }
+        if ctl.engine.running && ctl.dirty { show(); return }
+        ctl.change(start: !ctl.engine.running)
+    }
+    func applicationWillTerminate(_ notification: Notification) { ctl.releaseWake() }
+    @objc private func toggleWake() {
+        ctl.toggleKeepAwake()
+        if !ctl.wakeError.isEmpty { show() }
+    }
+    @objc private func modulePage() {
+        UserDefaults.standard.set(3, forKey: "panel.page")
+        show()
+    }
+    @objc private func syncPanel() { FoxModules.open(.quick) { [weak self] in self?.modulePage() } }
+    @objc private func inputSettings() { FoxModules.open(.inputSettings) { [weak self] in self?.modulePage() } }
+    @objc private func releaseModel() { ctl.releaseMemory() }
+    @objc private func logs() { ctl.logs() }
+    @objc private func style(_ sender: NSMenuItem) { ctl.strip = Strip(rawValue: sender.tag) ?? .icon }
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func copyConfig() { ctl.connection() }
+    @objc private func show() {
+        guard !pop.isShown, let b = item?.button else { return }
+        if pop.contentViewController == nil {
+            let host = NSHostingController(rootView: Panel(ctl: ctl))
+            host.sizingOptions = [.preferredContentSize]
+            pop.contentViewController = host
+        }
+        NSApp.activate()
+        pop.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        pop.contentViewController?.view.window?.makeKey()
+    }
+    func popoverWillShow(_ notification: Notification) { ctl.startPolling(expanded: true) }
+    func popoverDidClose(_ notification: Notification) {
+        ctl.startPolling(expanded: false)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard let self, !self.pop.isShown else { return }
+            self.pop.contentViewController = nil
+        }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
