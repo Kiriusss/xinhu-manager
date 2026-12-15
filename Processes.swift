@@ -235,7 +235,7 @@ private struct ProcessLine: View {
 }
 
 @MainActor
-private struct ProcessDetails: View {
+struct ProcessDetails: View {
     let process: LiveProcess
     let active: Bool
     let issue: String?

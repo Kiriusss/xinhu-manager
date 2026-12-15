@@ -15,7 +15,7 @@ elif [[ "$#" != 0 ]]; then
 fi
 BUILD="${BUILD_ROOT}/${APP_NAME}.app"
 ICON_SRC="${ROOT}/XinhuManager.png"
-SWIFT=("$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
+SWIFT=("$ROOT/DesktopProcesses.swift" "$ROOT/ManagerWindow.swift" "$ROOT/Telemetry.swift" "$ROOT/MonitorPages.swift" "$ROOT/TestLab.swift" "$ROOT/TestPages.swift" "$ROOT/HardwareProfile.swift" "$ROOT/ExtraSensors.swift" "$ROOT/BenchEngine.swift" "$ROOT/CleanerEngine.swift" "$ROOT/CleanerPage.swift" "$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
 PLIST="${ROOT}/Info.plist"
 
 rm -rf "${BUILD}" "${BUILD_ROOT}/AppIcon.icon"
@@ -24,13 +24,14 @@ mkdir -p "${BUILD}/Contents/MacOS" "${BUILD}/Contents/Resources"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/ProcessMeter.cpp" -o "$BUILD_ROOT/ProcessMeter.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/Hardware.cpp" -o "$BUILD_ROOT/Hardware.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -fobjc-arc -c "$ROOT/Energy.mm" -o "$BUILD_ROOT/Energy.o"
+xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -fobjc-arc -c "$ROOT/BenchCore.mm" -o "$BUILD_ROOT/BenchCore.o"
 bash "$ROOT/build-input.sh" "$BUILD_ROOT"
-xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$BUILD_ROOT"/{Hardware,Energy,ProcessMeter}.o "$BUILD_ROOT/libxinhuinput.a" -lc++ -framework Carbon \
+xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$BUILD_ROOT"/{Hardware,Energy,ProcessMeter,BenchCore}.o "$BUILD_ROOT/libxinhuinput.a" -lc++ -framework Carbon \
   -swift-version 6 -parse-as-library \
   -O \
   -target arm64-apple-macos26.0 \
   -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
-  -framework AppKit -framework SwiftUI -framework ServiceManagement -framework IOKit \
+  -framework Metal -framework SystemConfiguration -framework CoreGraphics -framework AppKit -framework SwiftUI -framework ServiceManagement -framework IOKit \
   -o "${BUILD}/Contents/MacOS/${BIN_NAME}" \
   "${SWIFT[@]}"
 

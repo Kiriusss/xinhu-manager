@@ -112,6 +112,15 @@ struct Panel: View {
                 case 4: FoxModulesView(section: .input)
                 default: overview
                 }
+                FoxRule().padding(.top, 12)
+                Button { ctl.openCenter?() } label: {
+                    HStack(spacing: 7) {
+                        Label("打开主窗口", systemImage: "macwindow")
+                        Spacer()
+                        Text("监控 · 跑分 · 烤机 · 清理").foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }.font(.system(size: 12, weight: .medium)).padding(.top, 10)
+                }.buttonStyle(FoxControl())
             }
         }
         .frame(width: 352)
@@ -343,6 +352,7 @@ struct Panel: View {
     }
     private var settingsMenu: some View {
         Menu {
+            Button("打开主窗口") { ctl.openCenter?() }
             Menu("进程管理") {
                 ForEach(ResourceOrder.allCases, id: \.self) { order in
                     Button(order.menuLabel) { ctl.destination = .processes(order) }

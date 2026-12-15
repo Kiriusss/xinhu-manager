@@ -29,6 +29,7 @@ struct Options: Equatable {
 }
 
 struct Readings: Sendable {
+    var timestamp = Date.distantPast
     var usage = MacUsage()
     var sensors = SensorValues()
     var cpuW, gpuW, systemW, cpuC, gpuC: Double?
@@ -50,6 +51,7 @@ private actor Meter {
             values.gpuLine = []
         }
         last = now
+        values.timestamp = now
         let s = sensors.sample(full: full)
         values.sensors = s
         values.usage = util.sample()
@@ -84,6 +86,14 @@ final class Monitor: ObservableObject {
         }
     }
     var updated: (() -> Void)?
+    var openCenter: (() -> Void)?
+    private let extraMeter = ExtraSensors()
+    private var centerFeed: ((Readings, [ExtraReading]) -> Void)?
+    func setCenterFeed(_ handler: ((Readings, [ExtraReading]) -> Void)?) {
+        centerFeed = handler
+        if handler == nil { Task { await extraMeter.reset() } }
+        startPolling(expanded: expanded)
+    }
     private let meter = Meter()
     private var polling: Task<Void, Never>?
     private var toast: Task<Void, Never>?
@@ -114,7 +124,13 @@ final class Monitor: ObservableObject {
         polling = Task {
             var cycle = 0
             while !Task.isCancelled {
-                let hardware = await meter.read(full: expanded)
+                let detail = centerFeed != nil
+                let hardware = await meter.read(full: expanded || detail)
+                if detail {
+                    let extra = await extraMeter.sample()
+                    guard !Task.isCancelled, key == epoch else { return }
+                    centerFeed?(hardware, extra)
+                }
                 let poll = expanded || working != nil || !checked || engine.busy || engine.running || cycle % 3 == 0
                 let snap = poll ? await EngineSnapshot.fetch() : engine
                 cycle &+= 1
@@ -130,7 +146,7 @@ final class Monitor: ObservableObject {
                 engine = snap
                 checked = true
                 updated?()
-                let interval = working != nil || snap.busy ? 1 : (expanded || strip != .compact ? 2 : 3)
+                let interval = detail || working != nil || snap.busy ? 1 : (expanded || strip != .compact ? 2 : 3)
                 do { try await Task.sleep(for: .seconds(interval), tolerance: .milliseconds(150)) }
                 catch { return }
             }
@@ -281,6 +297,11 @@ enum XinhuMain {
 final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let ctl = Monitor()
     private let pop = NSPopover()
+    private lazy var desktop = ManagerWindow(monitor: ctl)
+    @objc private func showCenter() {
+        pop.performClose(nil)
+        desktop.present()
+    }
     private var item: NSStatusItem!
     private var last: BarSnapshot?
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -302,17 +323,19 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         pop.delegate = self
         pop.animates = true
         ctl.updated = { [weak self] in self?.drawStatus() }
+        ctl.openCenter = { [weak self] in self?.showCenter() }
         ModeRelay.shared.start()
         if CommandLine.arguments.contains("--resume-awake"), !ctl.keepingAwake { ctl.toggleKeepAwake() }
         drawStatus()
         ctl.startPolling(expanded: false)
-        if CommandLine.arguments.contains("--show") {
+        if CommandLine.arguments.contains("--center") { showCenter() }
+        else if CommandLine.arguments.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.show() }
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        show()
+        showCenter()
         return true
     }
     private func drawStatus() {
@@ -347,7 +370,8 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 m.target = self
                 return m
             }
-            _ = row("显示心狐管理", #selector(show))
+            _ = row("打开主窗口", #selector(showCenter))
+            _ = row("显示快捷面板", #selector(show))
             let wake = row("保持唤醒", #selector(toggleWake))
             wake.state = ctl.keepingAwake ? .on : .off
             if !ctl.busy && ctl.engine.active == 0 {
@@ -394,6 +418,9 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard ctl.engine.active == 0 else { show(); return }
         if ctl.engine.running && ctl.dirty { show(); return }
         ctl.change(start: !ctl.engine.running)
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        desktop.prepareToQuit()
     }
     func applicationWillTerminate(_ notification: Notification) { ctl.releaseWake() }
     @objc private func toggleWake() {
