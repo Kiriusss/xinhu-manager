@@ -1,6 +1,54 @@
 import Foundation
 import Darwin
 
+// Only small metadata records enter the polling path. An unreadable, invalid
+// or oversized selection is different from a missing legacy selection.
+private func readMetadata(_ url: URL, limit: Int) throws -> Data {
+    let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_size >= 0, info.st_size <= limit else { throw POSIXError(.EINVAL) }
+    var bytes = [UInt8](repeating: 0, count: Int(info.st_size) + 1)
+    let count = bytes.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+    guard count == info.st_size else { throw POSIXError(.EIO) }
+    return Data(bytes.prefix(count))
+}
+
+enum QwenProfile: String, Sendable {
+    case qat, oq4e
+
+    var note: String {
+        switch self {
+        case .qat: "Uncensored  ·  QAT 5.2-bit  ·  DFlash2"
+        case .oq4e: "Uncensored  ·  oQ4e  ·  DFlash2"
+        }
+    }
+
+    // These are the control script's --model values, not --served-model-name.
+    init?(loadedModel: String) {
+        switch loadedModel {
+        case "local/Qwen4-35B-A3B-QAT-5.2bit-Uncensored-MLX",
+             "Qwen4-35B-A3B-QAT-5.2bit-Uncensored-MLX": self = .qat
+        case "exa-quants/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
+             "Qwen4-35B-A3B-Uncensored-oQ4e-mtp": self = .oq4e
+        default: return nil
+        }
+    }
+
+    static func selection(in home: URL) -> Self? {
+        let url = home.appendingPathComponent(".local/share/qwen4-splash/config/active-profile")
+        do {
+            let data = try readMetadata(url, limit: 128)
+            guard let key = String(data: data, encoding: .utf8) else { return nil }
+            return Self(rawValue: key.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return .oq4e
+        } catch { return nil }
+    }
+}
+
 /// A read-only snapshot of the local Qwen4 instance. Throughput, draft acceptance
 /// and TTFT come from engine-level metrics; context usage is per active request.
 struct EngineSnapshot: Sendable {
@@ -21,6 +69,8 @@ struct EngineSnapshot: Sendable {
     var busy = false
     var conflict = false
 
+    var profile: QwenProfile?
+    var modelNote: String { profile?.note ?? "模型版本待确认" }
     var modelID: String?
     var promptProcessed: Int?
     var totalPromptTokens: Int?
@@ -29,7 +79,7 @@ struct EngineSnapshot: Sendable {
     var accepted, drafted, restores: Int?
     var waiting = 0
 
-    private enum Reply: Sendable {
+    enum Reply: Sendable {
         case received(Data), http(Int), refused, unavailable
     }
 
@@ -94,7 +144,7 @@ struct EngineSnapshot: Sendable {
         async let status = get("/status")
         let replies = await (models, status)
         guard !Task.isCancelled else { return Self(state: "检查中", busy: true) }
-        return parse(models: replies.0, status: replies.1, record: LaunchRecord.current)
+        return parse(models: replies.0, status: replies.1, home: FileManager.default.homeDirectoryForCurrentUser)
     }
 
     private struct LaunchRecord: Decodable {
@@ -103,13 +153,28 @@ struct EngineSnapshot: Sendable {
         let phase: String
         let warmup: Warmup?
 
-        static var current: Self? {
-            let path = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/Splash/runtime/serve-8000.json")
-            guard let bytes = try? Data(contentsOf: path),
+        static func current(in runtime: URL) -> Self? {
+            let path = runtime.appendingPathComponent("serve-8000.json")
+            guard let bytes = try? readMetadata(path, limit: 8192),
                   let record = try? JSONDecoder().decode(Self.self, from: bytes),
                   record.pid > 1, kill(record.pid, 0) == 0 else { return nil }
             return record
+        }
+
+        // The launcher writes both records and keeps the same PID across exec.
+        // The lock file survives shutdown, so never use its name alone.
+        func launchProfile(in runtime: URL, reportedPID: Int32?) -> QwenProfile? {
+            struct Owner: Decodable {
+                let pid: Int32
+                let host, model: String
+                let port: Int
+            }
+            guard reportedPID == nil || reportedPID == pid,
+                  phase == "ready" || progress != nil,
+                  let bytes = try? readMetadata(runtime.appendingPathComponent("serve-8000.lock"), limit: 2048),
+                  let owner = try? JSONDecoder().decode(Owner.self, from: bytes),
+                  owner.pid == pid, owner.port == 8000, owner.host == "127.0.0.1" else { return nil }
+            return QwenProfile(loadedModel: owner.model)
         }
 
         var progress: String? {
@@ -131,7 +196,30 @@ struct EngineSnapshot: Sendable {
         (try? JSONSerialization.jsonObject(with: data)) as? Object
     }
 
-    private static func parse(models: Reply, status: Reply, record: LaunchRecord?) -> Self {
+    static func parse(models: Reply, status: Reply, home: URL) -> Self {
+        let runtime = home.appendingPathComponent("Library/Application Support/Splash/runtime")
+        let record = LaunchRecord.current(in: runtime)
+        let body: Object?
+        if case .received(let data) = status { body = json(data) } else { body = nil }
+        var snapshot = state(models: models, status: status, body: body, record: record)
+        guard !snapshot.conflict else { return snapshot }
+
+        if !snapshot.running && !snapshot.busy {
+            snapshot.profile = QwenProfile.selection(in: home)
+        } else {
+            // Splash reports the loaded identity in /status even when both
+            // profiles advertise the same public alias in /v1/models.
+            let instance = body?["instance"] as? Object
+            if let loaded = instance?["model"] {
+                snapshot.profile = (loaded as? String).flatMap(QwenProfile.init(loadedModel:))
+            } else {
+                snapshot.profile = record?.launchProfile(in: runtime, reportedPID: instance?["pid"] as? Int32)
+            }
+        }
+        return snapshot
+    }
+
+    private static func state(models: Reply, status: Reply, body: Object?, record: LaunchRecord?) -> Self {
         let other = Self(state: "端口被占用", conflict: true)
         let progress = record?.progress
         guard case .received(let data) = models else {
@@ -148,13 +236,8 @@ struct EngineSnapshot: Sendable {
 
         var snapshot = Self(running: true, state: "运行中")
         snapshot.modelID = model["id"] as? String
-        let body: Object
-        if case .received(let payload) = status, let parsed = json(payload) {
-            body = parsed
-        } else {
-            body = [:]
-            snapshot.state = "统计暂不可用"
-        }
+        if body == nil { snapshot.state = "统计暂不可用" }
+        let body = body ?? [:]
 
         let limits = body["capabilities"] as? Object
         if let length = model["max_model_len"] as? Int ?? model["context_length"] as? Int

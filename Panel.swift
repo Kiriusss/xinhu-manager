@@ -280,7 +280,7 @@ struct Panel: View {
 
     private var modelPage: some View {
         VStack(spacing: 13) {
-            SectionLine(title: "Qwen4 35B-A3B", note: "Uncensored  ·  oQ4e  ·  DFlash2")
+            SectionLine(title: "Qwen4 35B-A3B", note: e.modelNote)
             if e.running || e.busy {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(fmt(e.tps, "%.1f")).font(.system(size: 27, weight: .semibold, design: .rounded)).monospacedDigit()

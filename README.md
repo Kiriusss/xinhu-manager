@@ -6,7 +6,7 @@
 
 <p align="center">用独立窗口监控 Mac、测试性能、分析空间，在菜单栏管理本地推理服务和心狐应用。</p>
 
-<p align="center"><strong>v4.1</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust</p>
+<p align="center"><strong>v4.1.1</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust</p>
 
 ## 主窗口
 
@@ -111,6 +111,8 @@ codesign --verify --deep --strict "build-only/心狐管理.app"
 | 主模型与草稿模型 | `~/.local/share/qwen4-splash/models/` |
 | 服务状态与日志 | `~/.local/state/qwen4-splash/` |
 
+模型页沿用状态轮询，优先从 `/status` 的 `instance.model` 识别实际加载的 QAT 5.2-bit 或 oQ4e。启动期间或状态暂不可用时，只采用与存活进程匹配的本机 8000 端口启动记录。服务停止后读取 `~/.local/share/qwen4-splash/config/active-profile`，`qat` 和 `oq4e` 分别表示下次启动的版本。缺少选择文件时沿用控制脚本的 `oq4e` 默认值。无法可靠识别时显示「模型版本待确认」。两个版本共用对外 ID `qwen4-35b-a3b`。
+
 窗口有 **128K、256K、384K、512K** 四档，默认为 128K。可按请求覆盖默认思考强度。输入、思考、输出共享窗口，实际可用长度还受内存和客户端设置影响。
 
 `scripts/qwen4-client-context.py` 是针对现有本机 DSH、CC Switch 和 Claude Code 配置的可选适配器。部署该脚本后，服务启动成功会尝试同步窗口。它要求三个 DSH 配置、本机提供者模板与 CC Switch 数据库均已存在。先运行以下命令进行只读检查。
@@ -131,6 +133,7 @@ cargo test --manifest-path input-config/Cargo.toml --locked
 ./tests/test-center.sh
 ./tests/test-cleaner.sh
 ./tests/test-large-files.sh
+./tests/test-model-profile.sh
 /usr/bin/python3 -B tests/test-sync.py
 ```
 
