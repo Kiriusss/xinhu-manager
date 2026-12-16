@@ -109,12 +109,14 @@ struct QuickLayoutEditor: View {
     @Binding var hideVerge: Bool
     @Binding var hideUsage: Bool
     let trayMessage: String
+    let needsAccess: Bool
     let retryTray: () -> Void
     @State private var settingsUnavailable = false
     let done: () -> Void
 
     var body: some View {
         let layout = QuickLayout(raw: raw)
+        let canRefresh = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27 && (hideVerge || hideUsage)
         VStack(alignment: .leading, spacing: 13) {
             HStack {
                 Text("自定义布局").font(.system(size: 15, weight: .semibold))
@@ -155,17 +157,24 @@ struct QuickLayoutEditor: View {
                 .toggleStyle(.switch).controlSize(.small)
                 .padding(.horizontal, 11).padding(.vertical, 8).frame(maxWidth: .infinity)
                 .background(.primary.opacity(0.04), in: .rect(cornerRadius: 11))
-                Text("关闭开关或正常退出管理器时恢复原设置。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !trayMessage.isEmpty {
-                    HStack {
-                        Button("完全磁盘访问权限…") {
-                            guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
-                            settingsUnavailable = !NSWorkspace.shared.open(url)
-                        }.buttonStyle(.link)
-                        Spacer()
-                        Button("重试", action: retryTray).controlSize(.small)
+                HStack {
+                    Text("关闭开关或正常退出管理器时恢复原设置。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if canRefresh || !trayMessage.isEmpty {
+                        Button(trayMessage.isEmpty ? "刷新菜单栏" : "重试") {
+                            settingsUnavailable = false
+                            retryTray()
+                        }
+                        .controlSize(.small)
+                        .help(canRefresh ? "重新应用图标设置，菜单栏可能短暂闪动。" : "重新应用图标设置。")
                     }
+                }
+                if needsAccess {
+                    Button("完全磁盘访问权限…") {
+                        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
+                        settingsUnavailable = !NSWorkspace.shared.open(url)
+                    }.buttonStyle(.link)
                 }
                 if !trayMessage.isEmpty || settingsUnavailable {
                     Label(settingsUnavailable ? "请在系统设置中打开「菜单栏」。" : trayMessage,

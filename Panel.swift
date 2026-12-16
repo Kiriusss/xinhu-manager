@@ -100,7 +100,8 @@ struct Panel: View {
             }
             if ctl.destination == .layout {
                 QuickLayoutEditor(raw: $layoutRaw, hideVerge: $ctl.hideVerge, hideUsage: $ctl.hideUsage,
-                                  trayMessage: tray.message, retryTray: ctl.applyTrayPreferences) { ctl.destination = nil }
+                                  trayMessage: tray.message, needsAccess: tray.needsAccess,
+                                  retryTray: { ctl.applyTrayPreferences(manual: true) }) { ctl.destination = nil }
                     .padding(.top, 10)
             } else if case let .processes(initial) = ctl.destination {
                 ProcessPanel(initial: initial, active: ctl.panelOpen) { ctl.destination = nil }

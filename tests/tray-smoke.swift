@@ -34,7 +34,7 @@ private final class FakePreferences {
         rows.compactMap { $0["isAllowed"] as? Bool }
     }
 
-    @MainActor func client() -> TrayVisibility {
+    @MainActor func client(_ refresh: TrayRefresh? = nil) -> TrayVisibility {
         TrayVisibility(root: root, read: {
             self.reads += 1
             if self.deny { throw TestFailure.blocked }
@@ -43,6 +43,29 @@ private final class FakePreferences {
         }, write: {
             self.writes += 1
             if !self.reject { self.bytes = $0 }
+        }, refresh: refresh)
+    }
+}
+
+// No real UI interactions or signals, even when the executable has AX access.
+private final class FakeBar {
+    var id: pid_t = 11
+    var state: TrayDisplay = .unknown
+    var inspections = [[TrayApp: Bool]]()
+    var signals = 0
+    var blocked = false
+    var adapter: TrayRefresh {
+        TrayRefresh(agent: { TrayAgent(pid: self.id, started: 1) }, inspect: { agent, expected in
+            precondition(agent.pid == self.id)
+            self.inspections.append(expected)
+            return self.state
+        }, reload: { agent in
+            precondition(agent.pid == self.id)
+            self.signals += 1
+            if self.blocked { return false }
+            self.id += 1
+            if self.state == .mismatch { self.state = .matched }
+            return true
         })
     }
 }
@@ -166,5 +189,118 @@ private struct TraySmoke {
         blocked.restore()
         precondition(refused.writes == 1 && refused.flags == [false])
         print("PASS conflict, invalid schema, absent/duplicate app, permission failure and read-back failure")
+        let bar = FakeBar()
+        let batch = try Fixture(root, initial)
+        let current = batch.client(bar.adapter)
+        current.apply([.verge])
+        current.apply([.usage, .verge])
+        current.apply([.usage, .verge])
+        precondition(current.checkNow().isEmpty && bar.signals == 1)
+        precondition(bar.inspections.first == [.verge: false, .usage: false])
+        current.apply([.usage, .verge])
+        precondition(current.checkNow().isEmpty && bar.signals == 1 && batch.writes == 2)
+        current.apply([.usage, .verge], manual: true)
+        precondition(current.checkNow().isEmpty && bar.signals == 2 && batch.writes == 2)
+        batch.bytes = try Fixture.encode(initial)
+        current.apply([.usage, .verge])
+        precondition(current.checkNow().isEmpty && bar.signals == 3 && batch.writes == 3)
+        current.restore()
+        precondition(bar.signals == 4 && batch.flags == [true, true, false])
+        precondition(current.checkNow().isEmpty && bar.signals == 4)
+        print("PASS coalescing, manual refresh without rewriting, external reset and synchronous exit")
+
+        let observed = FakeBar()
+        observed.state = .matched
+        let owned = try Fixture(root, initial)
+        let first = owned.client(observed.adapter), second = owned.client(observed.adapter)
+        first.apply([.verge])
+        precondition(first.checkNow().isEmpty && observed.signals == 0)
+        observed.state = .mismatch
+        first.apply([.verge])
+        precondition(first.checkNow().isEmpty && observed.signals == 1 && owned.writes == 1)
+        second.apply([.verge])
+        precondition(second.checkNow().isEmpty && observed.signals == 1)
+        first.restore()
+        precondition(observed.signals == 1 && owned.writes == 1)
+        second.apply([])
+        observed.state = .mismatch
+        precondition(second.checkNow().isEmpty && observed.signals == 2 && owned.writes == 2)
+        print("PASS actual display matches, stale icon on held lease and restore by final owner")
+
+        let guardedBar = FakeBar()
+        let guardStore = try Fixture(root, initial)
+        let guardClient = guardStore.client(guardedBar.adapter)
+        guardStore.deny = true
+        guardClient.apply([.usage], manual: true)
+        precondition(guardClient.checkNow().isEmpty && guardedBar.signals == 0)
+        guardStore.deny = false
+        guardStore.reject = true
+        guardClient.apply([.usage], manual: true)
+        precondition(guardClient.checkNow().isEmpty && guardedBar.signals == 0)
+        guardStore.reject = false
+        guardClient.apply([.usage])
+        guardClient.waitForUpdate()
+        guardedBar.id += 1
+        precondition(guardClient.checkNow().isEmpty && guardedBar.signals == 0)
+        guardClient.apply([.usage], manual: true)
+        guardClient.waitForUpdate()
+        guardStore.bytes = try Fixture.encode(initial)
+        precondition(!guardClient.checkNow().isEmpty && guardedBar.signals == 0)
+        guardClient.apply([.usage])
+        guardedBar.blocked = true
+        precondition(guardClient.checkNow().contains("刷新") && guardedBar.signals == 1)
+        guardedBar.blocked = false
+        guardClient.apply([.usage], manual: true)
+        precondition(guardClient.checkNow().isEmpty && guardedBar.signals == 2)
+        guardClient.restore()
+        precondition(guardedBar.signals == 3)
+        print("PASS no reload on denied, failed, superseded or conflicting writes and retry after failed reload")
+
+        let orphan = try Fixture(root, initial)
+        let legacy = orphan.client()
+        legacy.apply([.usage])
+        legacy.waitForUpdate()
+        let inheritedBar = FakeBar()
+        let coowner = orphan.client(inheritedBar.adapter)
+        coowner.apply([.usage])
+        precondition(coowner.checkNow().isEmpty && inheritedBar.signals == 0)
+        coowner.restore()
+        legacy.restore()
+        // The first version only wrote the setting, then went away.
+        var previous: TrayVisibility? = orphan.client()
+        previous?.apply([.usage])
+        previous?.waitForUpdate()
+        previous = nil
+        let upgraded = orphan.client(inheritedBar.adapter)
+        inheritedBar.state = .inactive
+        upgraded.apply([.usage])
+        precondition(upgraded.checkNow().isEmpty && inheritedBar.signals == 0)
+        inheritedBar.state = .unknown
+        upgraded.apply([.usage])
+        precondition(upgraded.checkNow().isEmpty && inheritedBar.signals == 1)
+        upgraded.apply([.usage])
+        precondition(upgraded.checkNow().isEmpty && inheritedBar.signals == 1)
+        upgraded.restore()
+        precondition(inheritedBar.signals == 2 && orphan.flags == [true, true, false])
+        print("PASS old owner recovery, deferred launch and no extra reload from a live co-owner")
+
+        let noOpBar = FakeBar()
+        let noOpStore = try Fixture(root, hidden)
+        let noOp = noOpStore.client(noOpBar.adapter)
+        noOp.apply([.usage])
+        noOp.restore()
+        precondition(noOpBar.signals == 0 && noOpStore.writes == 0)
+        let delayed = try Fixture(root, initial)
+        let delayedClient = delayed.client(noOpBar.adapter)
+        delayedClient.apply([.usage])
+        delayedClient.apply([.usage, .verge])
+        delayedClient.waitForUpdate()
+        try await Task.sleep(for: .milliseconds(2400))
+        delayedClient.waitForUpdate()
+        precondition(noOpBar.signals == 1)
+        delayedClient.restore()
+        precondition(noOpBar.signals == 2)
+        print("PASS user-hidden icon, production delay and cancellation of superseded work")
+
     }
 }

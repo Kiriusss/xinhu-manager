@@ -16,10 +16,11 @@ enum TrayApp: String, CaseIterable, Hashable, Sendable {
 }
 
 private enum TrayError: Error {
-    case access, format, concurrent, ownership, unverified
+    case access, format, concurrent, ownership, unverified, refresh
 
     var message: String {
         switch self {
+        case .refresh: "图标设置已保存，但未能确认菜单栏刷新。请解锁屏幕后重试。"
         case .access: "无法访问菜单栏偏好。可手动设置图标，或为本应用开启完全磁盘访问权限后重新启动。"
         case .format: "未识别系统菜单栏配置，已停止自动调整。"
         case .concurrent: "菜单栏设置刚刚发生变化，请稍后重试。"
@@ -151,47 +152,71 @@ private final class TrayCoordinator: @unchecked Sendable {
     let read: () throws -> Data
     let write: (Data) throws -> Void
     private var held: [TrayApp: FileHandle] = [:]
+    private let refresh: TrayRefresh?
+    private(set) var revision = 0
+    private var expected: [TrayApp: Bool] = [:]
+    private var changed = Set<TrayApp>()
+    private var original: TrayAgent?
+    private var manual = false
+    private(set) var needsCheck = false
 
-    init(root: URL, read: @escaping () throws -> Data, write: @escaping (Data) throws -> Void) {
+    init(root: URL, read: @escaping () throws -> Data, write: @escaping (Data) throws -> Void,
+         refresh: TrayRefresh?) {
         self.root = root
         self.read = read
         self.write = write
+        self.refresh = refresh
     }
 
-    func reconcile(_ desired: Set<TrayApp>) -> String {
+    func reconcile(_ desired: Set<TrayApp>, manual: Bool = false) -> String {
+        revision &+= 1
+        needsCheck = false
         for app in TrayApp.allCases where !desired.contains(app) {
             try? held.removeValue(forKey: app)?.close()
         }
+        // Keep a pending restore across rapid edits, but never replay an
+        // earlier request after ownership or the desired state changes.
+        expected = expected.filter { $0.value == !desired.contains($0.key) }
+        changed.formIntersection(expected.keys)
+        self.manual = manual
+        original = refresh?.agent()
         do {
-            let path = root.path
-            if !desired.isEmpty && mkdir(path, 0o700) != 0 && errno != EEXIST { throw TrayError.ownership }
-            let dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
-            guard dir >= 0 else {
-                if desired.isEmpty && errno == ENOENT { return "" }
-                throw TrayError.ownership
-            }
-            defer { close(dir) }
-            var info = stat()
-            guard fstat(dir, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
-                throw TrayError.ownership
-            }
-            let until = ContinuousClock.now + .seconds(2)
-            while flock(dir, LOCK_EX | LOCK_NB) != 0 {
-                guard errno == EWOULDBLOCK, ContinuousClock.now < until else { throw TrayError.concurrent }
-                usleep(10_000)
-            }
-            return try update(desired, dir: dir)
-        } catch let issue as TrayError {
-            return issue.message
+            let status = try locked(create: !desired.isEmpty) { try update(desired, dir: $0) }
+            needsCheck = refresh != nil && !expected.isEmpty
+            return status
         } catch {
-            return TrayError.access.message
+            expected.removeAll()
+            changed.removeAll()
+            return (error as? TrayError ?? .access).message
         }
+    }
+
+    private func locked(create: Bool, body: (Int32) throws -> String) throws -> String {
+        let path = root.path
+        if create && mkdir(path, 0o700) != 0 && errno != EEXIST { throw TrayError.ownership }
+        let dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard dir >= 0 else {
+            if !create && errno == ENOENT { return "" }
+            throw TrayError.ownership
+        }
+        defer { close(dir) }
+        var info = stat()
+        guard fstat(dir, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+            throw TrayError.ownership
+        }
+        let until = ContinuousClock.now + .seconds(2)
+        while flock(dir, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK, ContinuousClock.now < until else { throw TrayError.concurrent }
+            usleep(10_000)
+        }
+        return try body(dir)
     }
 
     private func update(_ desired: Set<TrayApp>, dir: Int32) throws -> String {
         var leases = [TrayApp: FileHandle]()
-        var marked = Set<TrayApp>()
-        for app in TrayApp.allCases where held[app] == nil {
+        var marked = Set<TrayApp>(), recovered = Set<TrayApp>()
+        // Re-open even our shared leases to recheck the marker and preferences.
+        for app in TrayApp.allCases {
             let hide = desired.contains(app)
             let options = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (hide ? O_CREAT : 0)
             let fd = openat(dir, app.rawValue + ".lease", options, 0o600)
@@ -203,6 +228,11 @@ private final class TrayCoordinator: @unchecked Sendable {
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFREG,
                   info.st_nlink == 1, info.st_mode & 0o077 == 0, info.st_size <= 1 else { throw TrayError.ownership }
+            // A one-byte journal without a live owner means a previous
+            // process may have exited between writing and refreshing.
+            if hide && info.st_size == 1 && held[app] == nil && flock(fd, LOCK_EX | LOCK_NB) == 0 {
+                recovered.insert(app)
+            }
             if flock(fd, (hide ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0 {
                 if !hide && errno == EWOULDBLOCK { continue }
                 throw TrayError.ownership
@@ -242,7 +272,8 @@ private final class TrayCoordinator: @unchecked Sendable {
             // leaves the marker intact so the next launch can retry safely.
             for app in changes.intersection(desired).subtracting(marked) {
                 guard let lease = leases[app] else { throw TrayError.ownership }
-                try lease.write(contentsOf: Data([1]))
+                var byte: UInt8 = 1
+                guard pwrite(lease.fileDescriptor, &byte, 1, 0) == 1 else { throw TrayError.ownership }
                 try lease.synchronize()
             }
             // A rejected write must not leave an obligation to show an icon
@@ -263,8 +294,73 @@ private final class TrayCoordinator: @unchecked Sendable {
                 else { try clear(lease) }
             }
         }
+        changed.formUnion(changes)
+        changed.formUnion(recovered.intersection(list.indexes.keys))
+        for app in leases.keys where list.indexes[app] != nil {
+            if changes.contains(app) || (desired.contains(app) && (manual || marked.contains(app))) {
+                expected[app] = !desired.contains(app)
+            }
+        }
         if !missing.isEmpty { return "未找到 \(missing.sorted().joined(separator: "、")) 的菜单栏记录，请先打开原应用。" }
         return ""
+    }
+
+    // Give macOS a chance to consume its notification. A newer reconcile
+    // supersedes this pass. No timer or polling loop survives a completed pass.
+    func check(exiting: Bool = false) -> String {
+        guard needsCheck, let refresh else { return "" }
+        needsCheck = false
+        let fallback = manual || !changed.isEmpty
+        func done() -> String {
+            expected.removeAll()
+            changed.removeAll()
+            return ""
+        }
+        guard let agent = refresh.agent() else { return fallback ? TrayError.refresh.message : done() }
+        let state = exiting ? TrayDisplay.unknown : refresh.inspect(agent, expected)
+        switch state {
+        case .matched: return done()
+        case .inactive:
+            // Retry the verified change on the next launch notification.
+            // Do not schedule a timer while both apps are closed.
+            return ""
+        case .unknown where !fallback: return done()
+        default: break
+        }
+        // Another edition or macOS may already have reloaded the renderer.
+        guard agent == original else { return state == .mismatch ? TrayError.refresh.message : done() }
+        do {
+            var sent = false
+            _ = try locked(create: false) { _ in
+                let latest = try TrayList(read())
+                for (app, visible) in expected {
+                    guard let index = latest.indexes[app],
+                          latest.rows[index]["isAllowed"] as? Bool == visible else { throw TrayError.concurrent }
+                }
+                if refresh.agent() == agent {
+                    guard refresh.reload(agent) else { throw TrayError.refresh }
+                    sent = true
+                }
+                return ""
+            }
+            if sent && !exiting {
+                // No directory lock during relaunch. Verify the new instance
+                // and (when readable) its icons without sending a second signal.
+                let deadline = ContinuousClock.now + .seconds(2)
+                repeat {
+                    if let replacement = refresh.agent(), replacement != agent {
+                        refresh.waitForLayout()
+                        if refresh.inspect(replacement, expected) == .mismatch { throw TrayError.refresh }
+                        return done()
+                    }
+                    usleep(80_000)
+                } while ContinuousClock.now < deadline
+                throw TrayError.refresh
+            }
+            return done()
+        } catch {
+            return (error as? TrayError ?? .access).message
+        }
     }
 
     private func clear(_ lease: FileHandle) throws {
@@ -276,6 +372,7 @@ private final class TrayCoordinator: @unchecked Sendable {
 @MainActor
 final class TrayVisibility: ObservableObject {
     @Published private(set) var message = ""
+    var needsAccess: Bool { message == TrayError.access.message }
     private let queue = DispatchQueue(label: "xinhu.tray.visibility")
     private let coordinator: TrayCoordinator
     private var serial = 0
@@ -285,27 +382,39 @@ final class TrayVisibility: ObservableObject {
             .appendingPathComponent("Library/Application Support/XinhuManager-Tray", isDirectory: true)
         let store = TrayPreferences(domain: NSHomeDirectory() +
             "/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter")
-        coordinator = TrayCoordinator(root: root, read: store.read, write: store.write)
+        coordinator = TrayCoordinator(root: root, read: store.read, write: store.write, refresh: .system)
     }
 
     #if TRAY_TESTING
-    init(root: URL, read: @escaping () throws -> Data, write: @escaping (Data) throws -> Void) {
-        coordinator = TrayCoordinator(root: root, read: read, write: write)
+    init(root: URL, read: @escaping () throws -> Data, write: @escaping (Data) throws -> Void,
+         refresh: TrayRefresh? = nil) {
+        coordinator = TrayCoordinator(root: root, read: read, write: write, refresh: refresh)
     }
     static func fixture(in root: URL) -> TrayVisibility {
         let store = TrayPreferences(domain: root.appendingPathComponent("fixture").path)
         return TrayVisibility(root: root.appendingPathComponent("locks"), read: store.read, write: store.write)
     }
     func waitForUpdate() { queue.sync {} }
+    func checkNow() -> String { queue.sync { coordinator.check() } }
     #endif
 
-    func apply(_ desired: Set<TrayApp>) {
+    func apply(_ desired: Set<TrayApp>, manual: Bool = false) {
         serial &+= 1
         let token = serial
-        queue.async { [weak self, coordinator] in
-            let status = coordinator.reconcile(desired)
+        queue.async { [weak self, queue, coordinator] in
+            let status = coordinator.reconcile(desired, manual: manual)
             Task { @MainActor in
                 if self?.serial == token { self?.message = status }
+            }
+            guard coordinator.needsCheck else { return }
+            let revision = coordinator.revision
+            queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self, coordinator] in
+                guard revision == coordinator.revision else { return }
+                let issue = coordinator.check()
+                guard !issue.isEmpty else { return }
+                Task { @MainActor in
+                    if self?.serial == token { self?.message = issue }
+                }
             }
         }
     }
@@ -313,6 +422,10 @@ final class TrayVisibility: ObservableObject {
     // NSApplication will not wait for an asynchronous restore on termination.
     func restore() {
         serial &+= 1
-        message = queue.sync { coordinator.reconcile([]) }
+        message = queue.sync {
+            let status = coordinator.reconcile([])
+            let issue = coordinator.check(exiting: true)
+            return issue.isEmpty ? status : issue
+        }
     }
 }

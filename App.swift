@@ -84,11 +84,11 @@ final class Monitor: ObservableObject {
             applyTrayPreferences()
         }
     }
-    func applyTrayPreferences() {
+    func applyTrayPreferences(manual: Bool = false) {
         var desired = Set<TrayApp>()
         if hideVerge { desired.insert(.verge) }
         if hideUsage { desired.insert(.usage) }
-        tray.apply(desired)
+        tray.apply(desired, manual: manual)
     }
     var layout: QuickLayout {
         QuickLayout(raw: UserDefaults.standard.string(forKey: QuickLayout.preference) ?? "")
