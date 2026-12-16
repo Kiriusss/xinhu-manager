@@ -26,6 +26,13 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
         w.title = "心狐管理"
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
+        // Use AppKit's unified insets to keep the window controls inside the rounded sidebar.
+        w.toolbarStyle = .unified
+        w.titlebarSeparatorStyle = .none
+        let toolbar = NSToolbar(identifier: "XinhuManagerCenter")
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsDisplayModeCustomization = false
+        w.toolbar = toolbar
         w.isReleasedWhenClosed = false
         w.contentViewController = host
         w.contentMinSize = NSSize(width:930,height:605)
@@ -78,10 +85,10 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
     func prepareToQuit() -> NSApplication.TerminateReply {
         guard let session else { return .terminateNow }
         session.stop()
-        guard session.lab.busy || session.cleaner.busy else { return .terminateNow }
+        guard session.lab.busy || session.cleaner.busy || session.codex.action != nil else { return .terminateNow }
         Task {
             await session.lab.shutdown()
-            while session.cleaner.busy { try? await Task.sleep(for:.milliseconds(100)) }
+            while session.cleaner.busy || session.codex.action != nil { try? await Task.sleep(for:.milliseconds(100)) }
             NSApp.reply(toApplicationShouldTerminate:true)
         }
         return .terminateLater
@@ -91,6 +98,7 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
 enum CenterPage: String, CaseIterable, Identifiable {
     case home = "系统概览", sensors = "传感器", hardware = "硬件档案", processes = "进程管理"
     case score = "性能跑分", burn = "稳定性烤机", records = "测试记录", clean = "空间清理"
+    case utilities = "小功能"
     var id: Self { self }
     var symbol: String {
         switch self {
@@ -102,6 +110,7 @@ enum CenterPage: String, CaseIterable, Identifiable {
         case .burn: "flame"
         case .records: "clock.arrow.circlepath"
         case .clean: "externaldrive"
+        case .utilities: "wrench.and.screwdriver"
         }
     }
 }
@@ -110,10 +119,12 @@ enum CenterPage: String, CaseIterable, Identifiable {
     let live = Telemetry()
     let lab = TestLab()
     let cleaner = CleanerModel()
+    let codex = CodexRepairModel()
     @Published var page: CenterPage = .home
     func stop() {
         lab.stop("窗口关闭")
         cleaner.cancel()
+        codex.cancel()
         live.stop()
     }
 }
@@ -172,6 +183,7 @@ struct CenterView: View {
                 case .burn: BurnPage(lab:lab, live:live, blocked:cleaner.busy)
                 case .records: RecordsPage(lab:lab)
                 case .clean: CleanerPage(model:cleaner, blocked:lab.busy)
+                case .utilities: UtilitiesPage(model:session.codex)
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
                 .padding(.top,10).padding(.trailing,4)
@@ -191,7 +203,7 @@ struct CenterView: View {
             }.padding(.leading,9).padding(.bottom,9)
             category("监控", [.home,.sensors,.hardware,.processes])
             category("性能测试", [.score,.burn,.records])
-            category("维护", [.clean])
+            category("维护", [.clean,.utilities])
             Spacer(minLength:5)
             if let run = lab.run {
                 Button { session.page = run.isStress ? .burn : .score } label: {
@@ -223,7 +235,7 @@ struct CenterView: View {
                         Spacer()
                     }
                     .foregroundStyle(chosen ? FoxStyle.accent : Color.primary)
-                    .padding(.horizontal,11).frame(height:33)
+                    .padding(.horizontal,11).frame(height:lab.run == nil ? 33 : 30)
                     .background(chosen ? FoxStyle.accent.opacity(0.115) : Color.primary.opacity(hover == page ? 0.05 : 0),in:.rect(cornerRadius:9))
                 }.buttonStyle(FoxControl()).onHover { yes in hover = yes ? page : nil }
                     .accessibilityAddTraits(chosen ? .isSelected : [])

@@ -1,5 +1,6 @@
-//! One local file and a fixed, non-secret API. No process launch, watcher, or
+//! Local TOML files and fixed, non-secret APIs. No process launch, watcher, or
 //! reporting of parser diagnostics (which could contain private config text).
+mod codex;
 mod edit;
 
 use std::ffi::{CStr, CString};
@@ -176,18 +177,21 @@ fn replace(dir: &File, src: &Source, patch: &str) -> Result<Source> {
     Ok(committed)
 }
 
-fn exchange(path: &str, field: &str, value: &str, expected: &str) -> Result<Vec<u8>> {
+fn open_config(path: &str, writing: bool) -> Result<(File, Source)> {
     let dir = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_DIRECTORY)
         .open(path)?;
     check_owner(&dir.metadata()?)?;
-    if !field.is_empty()
-        && unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
-    {
+    if writing && unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(Conflict);
     }
-    let mut src = read_file(&dir)?;
+    let src = read_file(&dir)?;
+    Ok((dir, src))
+}
+
+fn exchange(path: &str, field: &str, value: &str, expected: &str) -> Result<Vec<u8>> {
+    let (dir, mut src) = open_config(path, !field.is_empty())?;
     if !field.is_empty() {
         if src.revision != expected {
             return Err(Conflict);

@@ -17,7 +17,9 @@ enum FoxStyle {
 }
 
 enum PanelDestination: Equatable {
-    case processes(ResourceOrder), extensions
+    case processes(ResourceOrder)
+    case layout
+    case shortcut(Int)
 }
 
 struct FoxRule: View {
@@ -75,8 +77,10 @@ struct PageRail: View {
                 Button { choose(index) } label: {
                     Text(items[index])
                         .font(.system(size: compact ? 12 : 13.5, weight: selected ? .semibold : .medium))
+                        .lineLimit(1).minimumScaleFactor(0.9)
                         .foregroundStyle(selected ? FoxStyle.accent : (hovered == index ? Color.primary : .secondary))
-                        .frame(maxWidth: .infinity, minHeight: compact ? 27 : 33)
+                        .frame(minWidth: items[index] == "CC Switch" ? (compact ? 65 : 79) : 0,
+                               maxWidth: .infinity, minHeight: compact ? 27 : 33)
                         .padding(.bottom, 3)
                         .overlay(alignment: .bottom) {
                             if selected {

@@ -68,6 +68,26 @@ private actor Meter {
 
 @MainActor
 final class Monitor: ObservableObject {
+    let verge = VergeControl()
+    var layout: QuickLayout {
+        QuickLayout(raw: UserDefaults.standard.string(forKey: QuickLayout.preference) ?? "")
+    }
+    func navigate(_ id: Int) {
+        if layout.pages.contains(id) {
+            destination = nil
+            UserDefaults.standard.set(id, forKey: "panel.page")
+        } else {
+            // An explicit shortcut still works if its tab has been hidden.
+            destination = .shortcut(id)
+        }
+    }
+    func navigate(_ module: QuickModule) {
+        let id = module.destination(in: layout)
+        if id == QuickModule.morePage {
+            UserDefaults.standard.set(module.rawValue, forKey: QuickModule.preference)
+        }
+        navigate(id)
+    }
     @Published var destination: PanelDestination?
     @Published var panelOpen = false
     @Published var engine = EngineSnapshot()
@@ -305,6 +325,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var item: NSStatusItem!
     private var last: BarSnapshot?
     func applicationDidFinishLaunching(_ note: Notification) {
+        ctl.layout.restoreSelection(in: .standard)
         if UserDefaults.standard.string(forKey: "splash.context") != ctl.selection.context { ctl.selection.persist() }
         if CommandLine.arguments.contains("--register-manager"), [.notRegistered, .notFound].contains(SMAppService.mainApp.status) {
             ctl.toggleLogin()
@@ -364,55 +385,88 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             pop.performClose(nil)
-            let menu = NSMenu()
-            func row(_ title: String, _ selector: Selector, _ key: String = "") -> NSMenuItem {
-                let m = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
-                m.target = self
-                return m
+            Task { [weak self] in
+                guard let self else { return }
+                if !ctl.layout.controls.isEmpty { await ctl.verge.refresh() }
+                guard !pop.isShown else { return }
+                presentMenu(button)
             }
-            _ = row("打开主窗口", #selector(showCenter))
-            _ = row("显示快捷面板", #selector(show))
-            let wake = row("保持唤醒", #selector(toggleWake))
-            wake.state = ctl.keepingAwake ? .on : .off
-            if !ctl.busy && ctl.engine.active == 0 {
-                _ = row(ctl.engine.running ? "停止服务" : "启动服务", #selector(toggle))
-            }
-            menu.addItem(.separator())
-            if ctl.engine.running && !ctl.engine.released && !ctl.busy && ctl.engine.active == 0 {
-                _ = row("释放模型内存", #selector(releaseModel))
-            }
-            let processes = NSMenu()
-            for option in ResourceOrder.allCases {
-                let action = processes.addItem(withTitle: option.menuLabel, action: #selector(processPage(_:)), keyEquivalent: "")
-                action.target = self
-                action.tag = option.rawValue
-            }
-            let processItem = NSMenuItem(title: "进程管理", action: nil, keyEquivalent: "")
-            processItem.submenu = processes
-            menu.addItem(processItem)
-            menu.addItem(.separator())
-            _ = row("同步快捷面板", #selector(syncPanel))
-            _ = row("心狐输入法设置", #selector(inputSettings))
-            _ = row("本地扩展", #selector(modulePage))
-            menu.addItem(.separator())
-            _ = row("复制连接配置", #selector(copyConfig))
-            _ = row("查看服务日志", #selector(logs))
-            let list = NSMenu()
-            for variant in Strip.allCases {
-                let m = list.addItem(withTitle: variant.title, action: #selector(style(_:)), keyEquivalent: "")
-                m.tag = variant.rawValue
-                m.target = self
-                m.state = ctl.strip == variant ? .on : .off
-            }
-            let group = NSMenuItem(title: "菜单栏显示", action: nil, keyEquivalent: "")
-            group.submenu = list
-            menu.addItem(group)
-            menu.addItem(.separator())
-            _ = row("退出管理器", #selector(quit), "q")
-            item.menu = menu
-            button.performClick(nil)
-            item.menu = nil
         } else if pop.isShown { pop.performClose(nil) } else { show() }
+    }
+    private func presentMenu(_ button: NSStatusBarButton) {
+        let menu = NSMenu()
+        func row(_ title: String, _ selector: Selector, _ key: String = "") -> NSMenuItem {
+            let m = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
+            m.target = self
+            return m
+        }
+        let switches = ctl.layout.controls.compactMap(VergeSwitch.init(rawValue:))
+        for key in switches {
+            let value = ctl.verge.flags[key]
+            let title = value == nil ? key.title + "（不可用）" : key.title
+            let action = row(title, #selector(toggleVerge(_:)))
+            action.state = value == true ? .on : .off
+            if let value, ctl.verge.pending == nil {
+                action.representedObject = VergeChange(key: key, target: !value)
+            } else {
+                action.action = nil
+            }
+            action.toolTip = ctl.verge.flags.hint(key)
+        }
+        if !switches.isEmpty { menu.addItem(.separator()) }
+        _ = row("打开主窗口", #selector(showCenter))
+        _ = row("显示快捷面板", #selector(show))
+        _ = row("自定义布局…", #selector(customize))
+        let wake = row("保持唤醒", #selector(toggleWake))
+        wake.state = ctl.keepingAwake ? .on : .off
+        if !ctl.busy && ctl.engine.active == 0 {
+            _ = row(ctl.engine.running ? "停止服务" : "启动服务", #selector(toggle))
+        }
+        menu.addItem(.separator())
+        if ctl.engine.running && !ctl.engine.released && !ctl.busy && ctl.engine.active == 0 {
+            _ = row("释放模型内存", #selector(releaseModel))
+        }
+        let processes = NSMenu()
+        for option in ResourceOrder.allCases {
+            let action = processes.addItem(withTitle: option.menuLabel, action: #selector(processPage(_:)), keyEquivalent: "")
+            action.target = self
+            action.tag = option.rawValue
+        }
+        let processItem = NSMenuItem(title: "进程管理", action: nil, keyEquivalent: "")
+        processItem.submenu = processes
+        menu.addItem(processItem)
+        menu.addItem(.separator())
+        _ = row("同步快捷面板", #selector(syncPanel))
+        _ = row("心狐输入法设置", #selector(inputSettings))
+        for module in QuickModule.allCases where module != .sync && module != .input {
+            row(module.menuTitle, #selector(modulePage(_:))).representedObject = module.rawValue
+        }
+        menu.addItem(.separator())
+        _ = row("复制连接配置", #selector(copyConfig))
+        _ = row("查看服务日志", #selector(logs))
+        let list = NSMenu()
+        for variant in Strip.allCases {
+            let m = list.addItem(withTitle: variant.title, action: #selector(style(_:)), keyEquivalent: "")
+            m.tag = variant.rawValue
+            m.target = self
+            m.state = ctl.strip == variant ? .on : .off
+        }
+        let group = NSMenuItem(title: "菜单栏显示", action: nil, keyEquivalent: "")
+        group.submenu = list
+        menu.addItem(group)
+        menu.addItem(.separator())
+        _ = row("退出管理器", #selector(quit), "q")
+        item.menu = menu
+        button.performClick(nil)
+        item.menu = nil
+    }
+    @objc private func customize() {
+        ctl.destination = .layout
+        show()
+    }
+    @objc private func toggleVerge(_ sender: NSMenuItem) {
+        guard let change = sender.representedObject as? VergeChange else { return }
+        ctl.verge.request(change)
     }
     @objc private func toggle() {
         guard ctl.engine.active == 0 else { show(); return }
@@ -431,17 +485,16 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ctl.destination = .processes(ResourceOrder(rawValue: sender.tag) ?? .cpu)
         show()
     }
-    @objc private func modulePage() {
-        ctl.destination = .extensions
+    @objc private func modulePage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let module = QuickModule(rawValue: raw) else { return }
+        openModule(module)
+    }
+    private func openModule(_ module: QuickModule) {
+        ctl.navigate(module)
         show()
     }
-    private func openTab(_ id: Int) {
-        ctl.destination = nil
-        UserDefaults.standard.set(id, forKey: "panel.page")
-        show()
-    }
-    @objc private func syncPanel() { FoxModules.open(.quick) { [weak self] in self?.openTab(3) } }
-    @objc private func inputSettings() { FoxModules.open(.inputSettings) { [weak self] in self?.openTab(4) } }
+    @objc private func syncPanel() { FoxModules.open(.quick) { [weak self] in self?.openModule(.sync) } }
+    @objc private func inputSettings() { FoxModules.open(.inputSettings) { [weak self] in self?.openModule(.input) } }
     @objc private func releaseModel() { ctl.releaseMemory() }
     @objc private func logs() { ctl.logs() }
     @objc private func style(_ sender: NSMenuItem) { ctl.strip = Strip(rawValue: sender.tag) ?? .compact }

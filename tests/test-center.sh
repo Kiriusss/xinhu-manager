@@ -17,7 +17,7 @@ for file in *.swift; do
 done
 xcrun swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos26.0 \
   -import-objc-header Bridge.h build-only/{Hardware,Energy,ProcessMeter}.o build-only/libxinhuinput.a \
-  "$temp/BenchCore.o" -lc++ -framework Carbon -framework IOKit -framework SwiftUI -framework AppKit \
+  "$temp/BenchCore.o" -lc++ -lsqlite3 -framework Carbon -framework IOKit -framework SwiftUI -framework AppKit \
   -framework ServiceManagement -framework Metal "$temp/TestApp.swift" tests/center-smoke.swift \
   "${sources[@]}" -o "$temp/check"
 TMPDIR="$temp" "$temp/check"

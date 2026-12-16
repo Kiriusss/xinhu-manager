@@ -259,10 +259,27 @@ pub fn patch(raw: &str, field: &str, value: &str) -> Result<String> {
         // The allowlist above restricts strings to ASCII identifiers.
         requested.to_string()
     };
+    let output = set_literal(raw, &doc, section, key, &literal)?;
+    let after = Document::parse(output.as_str()).map_err(|_| Unsupported)?;
+    if !matches(&snapshot(&after)?) {
+        return Err(Unsupported);
+    }
+    Ok(output)
+}
+
+// Only accepts internal keys and validated literals. The caller re-parses the result.
+pub(super) fn set_literal(
+    raw: &str,
+    doc: &Document<&str>,
+    section: &str,
+    key: &str,
+    literal: &str,
+) -> Result<String> {
+    let item = table(doc, section)?.and_then(|t| t.get(key));
     let mut output = raw.to_owned();
     let lf = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     if let Some(old) = item {
-        output.replace_range(old.span().ok_or(Unsupported)?, &literal);
+        output.replace_range(old.span().ok_or(Unsupported)?, literal);
     } else {
         let line = format!("{key} = {literal}{lf}");
         match doc.as_table().get(section) {
@@ -303,10 +320,6 @@ pub fn patch(raw: &str, field: &str, value: &str) -> Result<String> {
                 output.push_str(&format!("[{section}]{lf}{line}"));
             }
         }
-    }
-    let after = Document::parse(output.as_str()).map_err(|_| Unsupported)?;
-    if !matches(&snapshot(&after)?) {
-        return Err(Unsupported);
     }
     Ok(output)
 }

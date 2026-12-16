@@ -254,7 +254,7 @@ enum FoxModules {
         }
         if let n = current?.warnings, n > 0 { return "\(n) 项提醒" }
         if current?.transfer == true { return "正在同步" }
-        return "\(2 + (current?.extensions.count ?? 0)) 个模块"
+        return "\(2 + QuickModule.allCases.compactMap(\.bundleID).count + (current?.extensions.count ?? 0)) 个模块"
     }
 
     fileprivate static func refresh() async -> FoxDisk.Catalog {
@@ -282,6 +282,21 @@ enum FoxModules {
         guard let app else { return false }
         return NSRunningApplication.runningApplications(withBundleIdentifier: app.identifier).contains {
             !$0.isTerminated && $0.bundleURL?.standardizedFileURL.path == app.url.standardizedFileURL.path
+        }
+    }
+
+    // Built-ins have fixed application identities. No URLs or launch arguments come from data sources.
+    private static func installed(_ module: QuickModule) -> FoxDisk.App? {
+        guard let id = module.bundleID else { return nil }
+        let spec = FoxDisk.Definition(schema: 1, id: module.rawValue, name: module.title,
+                                      app: module.title + ".app", bundleID: id, allowOpen: true)
+        return FoxDisk.resolve(spec)
+    }
+
+    static func open(_ module: QuickModule, failure: @escaping @MainActor @Sendable () -> Void) {
+        guard let app = installed(module) else { return failure() }
+        NSWorkspace.shared.openApplication(at: app.url, configuration: .init()) { _, error in
+            if error != nil { Task { @MainActor in failure() } }
         }
     }
 

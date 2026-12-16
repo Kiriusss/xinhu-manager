@@ -8,7 +8,7 @@ private func fmt(_ value: Double?, _ pattern: String, suffix: String = "") -> St
 }
 
 /// Straight segments connect measured loads. Never interpolate across a sleep.
-private struct Trace: View {
+struct Trace: View {
     let samples: [Double]
     let color: Color
     var body: some View {
@@ -63,6 +63,9 @@ struct Panel: View {
         .flatMap { NSImage(contentsOf: $0) }
     @ObservedObject var ctl: Monitor
     @AppStorage("panel.page") private var page = 0
+    @AppStorage(QuickModule.preference) private var module = QuickModule.sync
+    @AppStorage(QuickLayout.preference) private var layoutRaw = ""
+    private var layout: QuickLayout { QuickLayout(raw: layoutRaw) }
     @State private var confirm = false
     @State private var restart = false
     private var e: EngineSnapshot { ctl.engine }
@@ -78,8 +81,11 @@ struct Panel: View {
         return "应用内指定的思考强度优先"
     }
     private func navigate(_ index: Int) {
-        ctl.destination = nil
-        page = index
+        ctl.navigate(index)
+    }
+    private var visiblePage: Int {
+        if case let .shortcut(index) = ctl.destination { return index }
+        return layout.pages.contains(page) ? page : layout.pages.first ?? 0
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -87,29 +93,28 @@ struct Panel: View {
             if !ctl.wakeError.isEmpty {
                 Label(ctl.wakeError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             }
-            if let route = ctl.destination {
-                switch route {
-                case .processes(let initial):
-                    ProcessPanel(initial: initial, active: ctl.panelOpen) { ctl.destination = nil }
-                        .id(initial).padding(.top, 12)
-                case .extensions:
-                    HStack {
-                        Button { ctl.destination = nil } label: { Label("返回", systemImage: "chevron.left") }
-                            .buttonStyle(.plain)
-                        Spacer()
-                        Text("本地扩展").font(.headline)
-                    }.padding(.vertical, 13)
-                    FoxRule().padding(.bottom, 12)
-                    FoxModulesView(section: .extensions)
-                }
+            if ctl.destination == .layout {
+                QuickLayoutEditor(raw: $layoutRaw) { ctl.destination = nil }
+                    .padding(.top, 10)
+            } else if case let .processes(initial) = ctl.destination {
+                ProcessPanel(initial: initial, active: ctl.panelOpen) { ctl.destination = nil }
+                    .id(initial).padding(.top, 12)
             } else {
-                PageRail(items: ["概览","硬件","模型","同步","输入法"], active: page, choose: navigate)
-                    .padding(.top, 6).padding(.bottom, 17)
-                switch page {
+                let pages = layout.pages
+                let shortcuts = layout.controls.compactMap(VergeSwitch.init(rawValue:))
+                if !shortcuts.isEmpty {
+                    VergeSwitchRow(control: ctl.verge, switches: shortcuts, active: ctl.panelOpen)
+                        .padding(.top, 8)
+                }
+                PageRail(items: pages.map(QuickLayout.title), active: pages.firstIndex(of: visiblePage) ?? -1,
+                         compact: pages.count > 6) { navigate(pages[$0]) }
+                    .padding(.top, 5).padding(.bottom, 12)
+                switch visiblePage {
                 case 1: hardwarePage
                 case 2: modelPage
-                case 3: FoxModulesView(section: .sync)
-                case 4: FoxModulesView(section: .input)
+                case 3, 4, QuickModule.morePage, 6, 7:
+                    QuickModulesView(selection: $module, active: ctl.panelOpen, control: ctl.verge,
+                                     pinned: QuickModule.pinned(visiblePage), moreItems: layout.moreItems, shortcuts: shortcuts)
                 default: overview
                 }
                 FoxRule().padding(.top, 12)
@@ -117,7 +122,7 @@ struct Panel: View {
                     HStack(spacing: 7) {
                         Label("打开主窗口", systemImage: "macwindow")
                         Spacer()
-                        Text("监控 · 跑分 · 烤机 · 清理").foregroundStyle(.secondary)
+                        Text("详情").foregroundStyle(.secondary)
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }.font(.system(size: 12, weight: .medium)).padding(.top, 10)
                 }.buttonStyle(FoxControl())
@@ -126,6 +131,7 @@ struct Panel: View {
         .frame(width: 352)
         .padding(.horizontal, 19).padding(.top, 14).padding(.bottom, 17)
         .fixedSize(horizontal: true, vertical: true)
+        .onChange(of: layoutRaw) { _, _ in layout.restoreSelection(in: .standard) }
         .alert(restart ? "重启推理服务？" : "停止推理服务？", isPresented: $confirm) {
             Button("取消", role: .cancel) { }
             Button(restart ? "确认重启" : "确认停止", role: .destructive) { ctl.change(start: restart) }
@@ -353,6 +359,7 @@ struct Panel: View {
     private var settingsMenu: some View {
         Menu {
             Button("打开主窗口") { ctl.openCenter?() }
+            Button("自定义布局…") { ctl.destination = .layout }
             Menu("进程管理") {
                 ForEach(ResourceOrder.allCases, id: \.self) { order in
                     Button(order.menuLabel) { ctl.destination = .processes(order) }
@@ -361,7 +368,9 @@ struct Panel: View {
             Picker("菜单栏显示",selection: $ctl.strip) {
                 ForEach(Strip.allCases,id: \.self) { mode in Text(mode.title).tag(mode) }
             }.pickerStyle(.menu)
-            Button("本地扩展") { ctl.destination = .extensions }
+            ForEach(QuickModule.allCases, id: \.self) { item in
+                Button(item.menuTitle) { ctl.navigate(item) }
+            }
             Divider()
             Text("本地接口 · Splash 1.8.1")
             Button("释放模型内存") { ctl.releaseMemory() }
