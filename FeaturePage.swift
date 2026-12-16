@@ -12,6 +12,8 @@ struct FeaturePage: View {
     }
 
     var body: some View {
+        let canRefresh = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
+            && (features.shouldHide(.verge) || features.shouldHide(.usage))
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 CenterTitle("功能设置", "系统工具可以独立使用。需要连接其他应用时，在这里逐项开启。") {
@@ -40,13 +42,18 @@ struct FeaturePage: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                    if !tray.message.isEmpty {
+                    if tray.needsAccess {
                         Button("完全磁盘访问权限…") {
                             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                                 NSWorkspace.shared.open(url)
                             }
                         }
-                        Button("重试", action: monitor.syncIcons)
+                    }
+                    if canRefresh || !tray.message.isEmpty {
+                        Button(tray.message.isEmpty ? "刷新菜单栏" : "重试") {
+                            monitor.syncIcons(manual: true)
+                        }
+                        .help(canRefresh ? "重新应用图标设置，菜单栏可能短暂闪动。" : "重新应用图标设置。")
                     }
                     Spacer()
                     if tray.message.isEmpty { Text("在快捷面板的齿轮菜单中调整显示顺序。").font(.caption).foregroundStyle(.secondary) }

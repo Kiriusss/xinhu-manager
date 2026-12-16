@@ -60,11 +60,11 @@ final class Monitor: ObservableObject {
             destination = .shortcut(id)
         }
     }
-    func syncIcons() {
+    func syncIcons(manual: Bool = false) {
         var targets: Set<TrayApp> = []
         if features.shouldHide(.verge) { targets.insert(.verge) }
         if features.shouldHide(.usage) { targets.insert(.usage) }
-        tray.apply(targets)
+        tray.apply(targets, manual: manual)
     }
     @Published var destination: PanelDestination?
     @Published var panelOpen = false

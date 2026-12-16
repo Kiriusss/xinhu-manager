@@ -1,10 +1,10 @@
 <p align="center"><img src="XinhuManager.png" width="96" alt="心狐管理"></p>
 <h1 align="center">心狐管理 · 公开预览版</h1>
-<p align="center"><strong>0.1.0</strong>　·　Apple Silicon　·　macOS 26 及以上　·　简体中文</p>
+<p align="center"><strong>0.1.1</strong>　·　Apple Silicon　·　macOS 26 及以上　·　简体中文</p>
 
 在菜单栏查看 Mac 的实时负载，在主窗口检查进程、温度、功耗和磁盘空间。基础功能无需登录，也无需安装其他应用。首次启动会打开系统概览。关闭主窗口后，点击菜单栏的资源读数可以继续使用。
 
-[下载预览版与 SHA-256 校验文件](https://github.com/Kiriusss/xinhu-manager/releases/tag/public-v0.1.0) · [版本计划](RELEASES.md) · [个人版分支](https://github.com/Kiriusss/xinhu-manager/tree/main)
+[下载预览版与 SHA-256 校验文件](https://github.com/Kiriusss/xinhu-manager/releases/tag/public-v0.1.1) · [版本计划](RELEASES.md) · [个人版分支](https://github.com/Kiriusss/xinhu-manager/tree/main)
 
 ## 安装与校验
 
@@ -13,7 +13,7 @@
 3. 预览包采用本地临时签名，未经 Apple Developer ID 签名或公证。签名校验只检查包内容的一致性，无法证明开发者身份。如果系统阻止启动，建议按下方步骤自行构建。请保留系统安全保护。
 
 ```sh
-shasum -a 256 -c XinhuManager-Public-0.1.0-macOS-arm64.zip.sha256
+shasum -a 256 -c XinhuManager-Public-0.1.1-macOS-arm64.zip.sha256
 ```
 
 ## 常用功能
@@ -41,7 +41,11 @@ shasum -a 256 -c XinhuManager-Public-0.1.0-macOS-arm64.zip.sha256
 
 接管 Clash Verge 或 CC Switch 后，默认尝试隐藏该应用的菜单栏图标，原窗口与服务继续运行。「功能设置」中可分别取消自动隐藏。正常退出或取消接管时，只恢复心狐管理曾隐藏的图标。两个版本同时接管时，最后一个解除接管的实例负责恢复。
 
-自动隐藏依赖 macOS 的菜单栏偏好格式。系统拒绝访问时，可以自行在「系统设置 → 菜单栏」中调整。若选择自动处理，请了解完全磁盘访问权限会扩大应用可访问的数据范围，再决定是否为所用版本单独授权并重新启动。其他集成与基本监控无需为隐藏图标而授权。异常退出后若图标未恢复，可从访达重新打开管理器并关闭接管，或在系统设置中手动恢复。
+macOS 27 偶尔会在保存设置后继续显示旧图标。心狐管理会等待两秒，把连续操作合并为一次检查。已有辅助功能权限时，应用只读取菜单栏图标归属来核对显示结果。无法读取时，仅在显示设置发生变化、接手异常退出遗留的记录或手动重试后刷新。正常退出时会立即处理待恢复的图标。刷新仅重载当前用户的系统菜单栏，图标可能短暂闪动。应用不会主动请求辅助功能权限。
+
+应用使用本地临时签名。升级后若仍提示无法访问菜单栏偏好，请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中核对当前安装的版本，必要时重新授权并重启应用。
+
+如果原图标仍然显示，可在「功能设置 → 菜单栏图标」点「刷新菜单栏」。自动隐藏依赖 macOS 的菜单栏偏好格式。系统拒绝访问时，可以自行在「系统设置 → 菜单栏」中调整。若选择自动处理，请了解完全磁盘访问权限会扩大应用可访问的数据范围，再决定是否为所用版本单独授权并重新启动。其他集成与基本监控无需为隐藏图标而授权。异常退出后若图标未恢复，可从访达重新打开管理器并关闭接管，或在系统设置中手动恢复。
 
 ## 本地构建
 
