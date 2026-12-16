@@ -69,6 +69,27 @@ private actor Meter {
 @MainActor
 final class Monitor: ObservableObject {
     let verge = VergeControl()
+    let tray = TrayVisibility()
+    // These preferences are independent of tab placement. Both integrations
+    // remain reachable from the gear menu even if their tabs are unpinned.
+    @Published var hideVerge = UserDefaults.standard.object(forKey: "tray.hide.verge") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(hideVerge, forKey: "tray.hide.verge")
+            applyTrayPreferences()
+        }
+    }
+    @Published var hideUsage = UserDefaults.standard.object(forKey: "tray.hide.usage") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(hideUsage, forKey: "tray.hide.usage")
+            applyTrayPreferences()
+        }
+    }
+    func applyTrayPreferences() {
+        var desired = Set<TrayApp>()
+        if hideVerge { desired.insert(.verge) }
+        if hideUsage { desired.insert(.usage) }
+        tray.apply(desired)
+    }
     var layout: QuickLayout {
         QuickLayout(raw: UserDefaults.standard.string(forKey: QuickLayout.preference) ?? "")
     }
@@ -316,6 +337,7 @@ enum XinhuMain {
 @MainActor
 final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let ctl = Monitor()
+    private var trayRefresh: Task<Void, Never>?
     private let pop = NSPopover()
     private lazy var desktop = ManagerWindow(monitor: ctl)
     @objc private func showCenter() {
@@ -346,6 +368,9 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ctl.updated = { [weak self] in self?.drawStatus() }
         ctl.openCenter = { [weak self] in self?.showCenter() }
         ModeRelay.shared.start()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(targetDidLaunch(_:)),
+            name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        ctl.applyTrayPreferences()
         if CommandLine.arguments.contains("--resume-awake"), !ctl.keepingAwake { ctl.toggleKeepAwake() }
         drawStatus()
         ctl.startPolling(expanded: false)
@@ -474,9 +499,28 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ctl.change(start: !ctl.engine.running)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        desktop.prepareToQuit()
+        if ctl.verge.pending != nil { NSSound.beep(); return .terminateCancel }
+        return desktop.prepareToQuit()
     }
-    func applicationWillTerminate(_ notification: Notification) { ctl.releaseWake() }
+    @objc private func targetDidLaunch(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let id = app.bundleIdentifier,
+              (ctl.hideVerge && id == QuickModule.verge.bundleID) ||
+              (ctl.hideUsage && id == QuickModule.usage.bundleID) else { return }
+        // A launch notification may precede the target's status item. Re-read
+        // the current selection after the delay so an opt-out always wins.
+        trayRefresh?.cancel()
+        trayRefresh = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self?.ctl.applyTrayPreferences()
+        }
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        trayRefresh?.cancel()
+        ctl.tray.restore()
+        ctl.releaseWake()
+    }
     @objc private func toggleWake() {
         ctl.toggleKeepAwake()
         if !ctl.wakeError.isEmpty { show() }

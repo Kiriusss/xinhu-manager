@@ -62,6 +62,11 @@ struct Panel: View {
     private static let fox = Bundle.main.url(forResource: "PanelFox", withExtension: "png")
         .flatMap { NSImage(contentsOf: $0) }
     @ObservedObject var ctl: Monitor
+    @ObservedObject private var tray: TrayVisibility
+    init(ctl: Monitor) {
+        self.ctl = ctl
+        self.tray = ctl.tray
+    }
     @AppStorage("panel.page") private var page = 0
     @AppStorage(QuickModule.preference) private var module = QuickModule.sync
     @AppStorage(QuickLayout.preference) private var layoutRaw = ""
@@ -94,7 +99,8 @@ struct Panel: View {
                 Label(ctl.wakeError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             }
             if ctl.destination == .layout {
-                QuickLayoutEditor(raw: $layoutRaw) { ctl.destination = nil }
+                QuickLayoutEditor(raw: $layoutRaw, hideVerge: $ctl.hideVerge, hideUsage: $ctl.hideUsage,
+                                  trayMessage: tray.message, retryTray: ctl.applyTrayPreferences) { ctl.destination = nil }
                     .padding(.top, 10)
             } else if case let .processes(initial) = ctl.destination {
                 ProcessPanel(initial: initial, active: ctl.panelOpen) { ctl.destination = nil }

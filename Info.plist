@@ -21,9 +21,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>4.5.0</string>
+	<string>4.5.1</string>
 	<key>CFBundleVersion</key>
-	<string>16</string>
+	<string>17</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>按你选择的范围读取下载文件的名称、大小和修改时间，用于大文件分析。</string>
 	<key>NSDesktopFolderUsageDescription</key>

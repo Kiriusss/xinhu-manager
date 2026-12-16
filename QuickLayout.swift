@@ -106,6 +106,11 @@ struct QuickLayout: Equatable, Codable {
 
 struct QuickLayoutEditor: View {
     @Binding var raw: String
+    @Binding var hideVerge: Bool
+    @Binding var hideUsage: Bool
+    let trayMessage: String
+    let retryTray: () -> Void
+    @State private var settingsUnavailable = false
     let done: () -> Void
 
     var body: some View {
@@ -114,7 +119,7 @@ struct QuickLayoutEditor: View {
             HStack {
                 Text("自定义布局").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                Button("恢复默认") { raw = "" }
+                Button("重置布局") { raw = "" }
                     .disabled(layout == QuickLayout(raw: ""))
                 Button("完成", action: done).buttonStyle(.borderedProminent)
             }
@@ -133,6 +138,42 @@ struct QuickLayoutEditor: View {
             Text("未勾选的应用可在「更多」中查看。用箭头排序，修改即时保存。")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text("接管后隐藏原图标").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Button("菜单栏设置…") {
+                        guard let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") else { return }
+                        settingsUnavailable = !NSWorkspace.shared.open(url)
+                    }.buttonStyle(.link).font(.caption)
+                }
+                HStack(spacing: 12) {
+                    Toggle("Clash Verge", isOn: $hideVerge)
+                    Divider().frame(height: 17)
+                    Toggle("CC Switch", isOn: $hideUsage)
+                }
+                .toggleStyle(.switch).controlSize(.small)
+                .padding(.horizontal, 11).padding(.vertical, 8).frame(maxWidth: .infinity)
+                .background(.primary.opacity(0.04), in: .rect(cornerRadius: 11))
+                Text("关闭开关或正常退出管理器时恢复原设置。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !trayMessage.isEmpty {
+                    HStack {
+                        Button("完全磁盘访问权限…") {
+                            guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
+                            settingsUnavailable = !NSWorkspace.shared.open(url)
+                        }.buttonStyle(.link)
+                        Spacer()
+                        Button("重试", action: retryTray).controlSize(.small)
+                    }
+                }
+                if !trayMessage.isEmpty || settingsUnavailable {
+                    Label(settingsUnavailable ? "请在系统设置中打开「菜单栏」。" : trayMessage,
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }.frame(width: 352)
     }
 

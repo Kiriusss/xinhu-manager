@@ -6,7 +6,9 @@
 
 <p align="center">用独立窗口监控 Mac、测试性能、分析空间，在菜单栏管理本地推理服务和心狐应用。</p>
 
-<p align="center"><strong>v4.5.0</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust</p>
+<p align="center"><strong>v4.5.1</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust</p>
+
+**这里是个人版。** [通用公开预览版](https://github.com/Kiriusss/xinhu-manager/tree/public) 可直接用于系统监控、性能测试与空间分析，各项应用集成均按需开启。两条分支单独编号，安装包和偏好互相独立。
 
 ## 主窗口
 
@@ -88,6 +90,14 @@ CPU 单核和多核执行 ARM NEON FP32 乘加，Metal GPU 执行 FP32 计算，
 - **TUN 模式** 通过本机套接字直接切换 Mihomo 运行时的虚拟网卡，开启后核对网卡是否存在。切换不写入 Clash Verge 偏好，也不接管原应用管理系统 DNS 的流程。
 - Clash Verge 自身的菜单勾选可能不同步，重新载入配置、切换网络或重启后可能恢复其偏好。需要持久修改时请使用原应用。
 
+### 接管后隐藏原图标
+
+在「自定义布局」中分别设置 Clash Verge 与 CC Switch 的原菜单栏图标。个人版默认开启两项。关闭对应开关或正常退出心狐管理时，管理器会尝试恢复接管前的显示设置。调整一级页面和重置布局不会改变这两个开关。
+
+隐藏图标不退出原应用，不修改窗口状态，也不改动代理或用量配置。系统未能应用设置时，可从同一页打开「菜单栏设置」检查。两个原应用仍可从快捷面板打开。
+
+此功能依赖 macOS 的菜单栏偏好格式。系统限制访问时请选择手动调整，或在了解权限范围后为「心狐管理」开启完全磁盘访问权限并重新启动。应用只尝试更新两个目标的菜单栏显示标记，跳过原本已隐藏的图标。两个版本同时管理同一图标时，最后一个解除接管的实例才会恢复显示。异常退出后可重新打开管理器再关闭对应开关，或通过系统设置恢复。
+
 ### 代理、CC Switch 与更多
 
 单击资源读数后，直接选择「代理」或「CC Switch」。选择「更多」可查看同步任务、输入法设置以及本地扩展。右键菜单保留原应用入口。面板会记住上次选择的页面、模块、统计时段和趋势指标。
@@ -119,7 +129,7 @@ CPU 单核和多核执行 ARM NEON FP32 乘加，Metal GPU 执行 FP32 计算，
 需要 macOS 26 或更高版本、支持 macOS 26 SDK 的 Xcode 工具链、Swift 6、Clang 和 Rust 稳定版。仓库包含 Cargo 锁文件，首次构建可能需要下载依赖。面板直接使用透明白狐图案，应用图标由 Xcode 26 或更高版本的 `actool` 根据 `AppIcon.json` 和同一张 `XinhuManager.png` 编译。
 
 ```sh
-git clone https://github.com/Kiriusss/xinhu-manager.git
+git clone --branch main --single-branch https://github.com/Kiriusss/xinhu-manager.git
 cd xinhu-manager
 ./build.sh --build-only
 codesign --verify --deep --strict "build-only/心狐管理.app"
@@ -162,6 +172,7 @@ cargo test --manifest-path input-config/Cargo.toml --locked
 ./tests/test-center.sh
 ./tests/test-codex-repair.sh
 ./tests/test-quick-modules.sh
+./tests/test-tray.sh
 ./tests/test-cleaner.sh
 ./tests/test-large-files.sh
 ./tests/test-model-profile.sh
