@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+temp="$(mktemp -d)"
+trap 'rm -rf "$temp"' EXIT
+ulimit -c 0
+# Use the release build's native sensor modules, plus isolated short workloads.
+if [[ ! -f build-only/libxinhuinput.a || ! -f build-only/Hardware.o ]]; then
+  ./build.sh --build-only
+fi
+xcrun clang++ -std=c++20 -fobjc-arc -target arm64-apple-macos26.0 -O2 -DHX_BENCH_SMOKE \
+  -c BenchCore.mm -o "$temp/BenchCore.o"
+sed 's/^@main @MainActor$/@MainActor/' App.swift > "$temp/TestApp.swift"
+sources=()
+for file in *.swift; do
+  if [[ "$file" != App.swift ]]; then sources+=("$file"); fi
+done
+xcrun swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos26.0 \
+  -import-objc-header Bridge.h build-only/{Hardware,Energy,ProcessMeter}.o build-only/libxinhuinput.a \
+  "$temp/BenchCore.o" -lc++ -lsqlite3 -framework Carbon -framework IOKit -framework SwiftUI -framework AppKit \
+  -framework ServiceManagement -framework Metal "$temp/TestApp.swift" tests/center-smoke.swift \
+  "${sources[@]}" -o "$temp/check"
+TMPDIR="$temp" "$temp/check"

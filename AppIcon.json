@@ -1,0 +1,27 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.12700,0.10200,0.14700,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "XinhuManager.png",
+          "name" : "Fox",
+          "position" : {
+            "scale" : 0.71,
+            "translation-in-points" : [ 0, 0 ]
+          }
+        }
+      ],
+      "name" : "Xinhu",
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [ "macOS" ]
+  }
+}
