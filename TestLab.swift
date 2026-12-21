@@ -119,8 +119,11 @@ final class TestLab: ObservableObject {
             notice = "当前最高温区已达设定上限，未启动。"
             return
         }
-        let name = [BenchKind.multi,.gpu,.memory].filter { selection.contains($0) }
-            .map { $0 == .multi ? "CPU" : ($0 == .gpu ? "GPU" : "内存") }.joined(separator:" + ")
+        var names: [String] = []
+        if selection.contains(BenchKind.multi) { names.append("CPU") }
+        if selection.contains(BenchKind.gpu) { names.append("GPU") }
+        if selection.contains(BenchKind.memory) { names.append("内存") }
+        let name = names.joined(separator: " + ")
         start(name + " 烤机",device,seconds,load,ceiling) {
             try await BenchEngine.stress(selection,seconds:seconds,load:load)
         }

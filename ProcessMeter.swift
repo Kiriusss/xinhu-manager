@@ -136,9 +136,10 @@ actor ProcessMeter {
                 if let old = last.write, row.diskWrite >= old { write = Double(row.diskWrite - old) / elapsed }
             }
             let app = apps[row.pid]
-            let name = app?.name ?? withUnsafeBytes(of: row.name) {
+            let fallbackName: String = withUnsafeBytes(of: row.name) {
                 String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
             }
+            let name: String = app.flatMap { $0.name } ?? fallbackName
             let resident = fallback?.resident ?? row.resident
             let canQuit = app != nil && row.uid == getuid() && HXProcessCheckOwner(row.pid, row.startMicros) != 0
             output.append(ProcessRow(id: "\(row.pid)-\(row.startMicros)", pid: row.pid,
