@@ -31,8 +31,8 @@ xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/Hardware.cp
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -fobjc-arc -c "$ROOT/Energy.mm" -o "$BUILD_ROOT/Energy.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -fobjc-arc -c "$ROOT/BenchCore.mm" -o "$BUILD_ROOT/BenchCore.o"
 source "$ROOT/build-variant.sh"
+bash "$ROOT/build-input.sh" "$BUILD_ROOT"
 if [[ "$XINHU_TABLET" != 1 ]]; then
-  bash "$ROOT/build-input.sh" "$BUILD_ROOT"
   SWIFT+=("$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/Modules.swift" "$ROOT/Engine.swift")
 fi
 xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$BUILD_ROOT"/{Hardware,Energy,ProcessMeter,BenchCore}.o "${VARIANT_ARGS[@]}" -lc++ -lsqlite3 -framework Carbon \

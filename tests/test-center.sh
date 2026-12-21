@@ -7,7 +7,7 @@ ulimit -c 0
 # Use the release build's native sensor modules, plus isolated short workloads.
 BUILD_ROOT="$PWD/build-only"
 source ./build-variant.sh
-if [[ ! -f build-only/Hardware.o || ( "$XINHU_TABLET" != 1 && ! -f build-only/libxinhuinput.a ) ]]; then
+if [[ ! -f build-only/Hardware.o || ! -f build-only/libxinhuinput.a ]]; then
   ./build.sh --build-only
 fi
 xcrun clang++ -std=c++20 -fobjc-arc -target arm64-apple-macos26.0 -O2 -DHX_BENCH_SMOKE \
