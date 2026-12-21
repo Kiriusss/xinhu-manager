@@ -103,7 +103,7 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
 enum CenterPage: String, CaseIterable, Identifiable {
     case home = "系统概览", sensors = "传感器", hardware = "硬件档案", processes = "进程管理"
     case score = "性能跑分", burn = "稳定性烤机", records = "测试记录", clean = "空间清理"
-    case utilities = "小功能"
+    case pad = "平板控制", utilities = "小功能"
     var id: Self { self }
     var symbol: String {
         switch self {
@@ -115,6 +115,7 @@ enum CenterPage: String, CaseIterable, Identifiable {
         case .burn: "flame"
         case .records: "clock.arrow.circlepath"
         case .clean: "externaldrive"
+        case .pad: "slider.horizontal.3"
         case .utilities: "wrench.and.screwdriver"
         }
     }
@@ -171,13 +172,13 @@ struct CenterView: View {
     @State private var hover: CenterPage?
     var body: some View {
         GeometryReader { geo in
-        let narrow = OPDSample.detected && geo.size.width < 970
+        let narrow = OPDSample.detected && (geo.size.width < 970 || geo.size.height < 680)
         HStack(spacing:0) {
             if narrow {
-                VStack(spacing:8) {
+                VStack(spacing:4) {
                     ForEach(CenterPage.allCases) { page in
                         Button { session.page = page } label: {
-                            Image(systemName:page.symbol).frame(width:44,height:42)
+                            Image(systemName:page.symbol).frame(width:44,height:min(44,max(34,(geo.size.height - 98) / 10)))
                                 .background(session.page == page ? FoxStyle.accent.opacity(0.16) : Color.clear,in:.rect(cornerRadius:10))
                         }.buttonStyle(.plain).help(page.rawValue).accessibilityLabel(page.rawValue)
                     }
@@ -201,6 +202,7 @@ struct CenterView: View {
                 case .burn: BurnPage(lab:lab, live:live, blocked:cleaner.busy)
                 case .records: RecordsPage(lab:lab)
                 case .clean: CleanerPage(model:cleaner, blocked:lab.busy)
+                case .pad: PadControls()
                 case .utilities: UtilitiesPage(model:session.codex)
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
@@ -220,7 +222,7 @@ struct CenterView: View {
                     Text(live.fact("cpu.brand") ?? "Apple Silicon").font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(.leading,9).padding(.bottom,9)
-            category("监控", [.home,.sensors,.hardware,.processes])
+            category("监控", OPDSample.detected ? [.home,.pad,.sensors,.hardware,.processes] : [.home,.sensors,.hardware,.processes])
             category("性能测试", [.score,.burn,.records])
             category("维护", [.clean,.utilities])
             Spacer(minLength:5)

@@ -144,13 +144,14 @@ struct OverviewPage: View {
     private var pad: Bool { OPDSample.detected }
     private var plotKeys: [String] {
         if pad && kind == .fans { return ["perf","prime","adreno"] }
-        if pad && kind == .power { return ["batW"] }
+        if pad && kind == .power { return ["batW","chargeW"] }
         return kind.keys
     }
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:21) {
                 CenterTitle("系统概览", live.machine + "  ·  " + (live.fact("system.os") ?? "macOS")) {
+                    if pad { Button { go(.pad) } label: { Label("平板控制",systemImage:"slider.horizontal.3") } }
                     Button { go(.sensors) } label: { Label("全部传感器",systemImage:"waveform.path.ecg") }
                     Button { go(.score) } label: { Label("性能跑分",systemImage:"gauge.with.dots.needle.67percent") }
                         .buttonStyle(.borderedProminent)
@@ -160,7 +161,7 @@ struct OverviewPage: View {
                     InsightNumber(label:"GPU 占用",value:live.display("gpu"),note:live.display("gpuT") + "   " + live.display(pad ? "adreno" : "gpuW"))
                     InsightNumber(label:"统一内存",value:live.display("memory"),note:live.display("memoryPct") + " 已使用")
                     if pad {
-                        InsightNumber(label:live.hardware.sensors.pad?.powerLabel ?? "电池功率",value:live.display("batW"),note:live.display("batT"))
+                        InsightNumber(label:live.hardware.sensors.pad?.powerLabel ?? "电池功率",value:live.display(live.hardware.sensors.pad?.chargeEstimate == nil ? "batW" : "chargeW"),note:live.display("batT"))
                     } else {
                         InsightNumber(label:"整机功耗",value:live.display("totalW"),note:"PSVR   " + live.display("psvr"))
                     }

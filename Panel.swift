@@ -240,8 +240,8 @@ struct Panel: View {
                     }.buttonStyle(FoxControl())
                 }
                 row("↓ 下载",speedText(r.usage.networkRxBps),"↑ 上传",speedText(r.usage.networkTxBps),
-                    OPDSample.detected ? "电池功率" : "PSVR",fmt(OPDSample.detected ? r.sensors.pad?.watts : r.sensors.psvrWatts,"%.1f",suffix:" W"))
-                    .help(OPDSample.detected ? "电池端充放电功率的绝对值" : "网速汇总 en 系列物理网卡。PSVR 是独立的 SMC 读数。")
+                    OPDSample.detected ? (r.sensors.pad?.powerLabel ?? "电池功率") : "PSVR",fmt(OPDSample.detected ? r.sensors.pad?.batteryPower : r.sensors.psvrWatts,"%.1f",suffix:" W"))
+                    .help(OPDSample.detected ? "放电取自内核，充电按电池电压和电流估算" : "网速汇总 en 系列物理网卡。PSVR 是独立的 SMC 读数。")
             }
             FoxRule()
             VStack(spacing: 11) {
@@ -284,7 +284,7 @@ struct Panel: View {
                 SectionLine(title: "散热与电池", note: mode + "  ·  " + fmt(u.batteryPercent,"%.0f",suffix:"%"))
                 row("CPU 最高",fmt(v.cpuMaxCelsius,"%.1f",suffix:" °C"), "GPU 最高",fmt(v.gpuMaxCelsius,"%.1f",suffix:" °C"),"电池温度",fmt(v.batteryCelsius,"%.1f",suffix:" °C"))
                 if OPDSample.detected {
-                    row("芯片热点",fmt(v.pad?.hot,"%.1f",suffix:" °C"),"刷新率",fmt(v.pad?.refresh,"%.0f",suffix:" Hz"),v.pad?.powerLabel ?? "电池功率",fmt(v.pad?.watts,"%.1f",suffix:" W"))
+                    row("芯片热点",fmt(v.pad?.hot,"%.1f",suffix:" °C"),"刷新率",fmt(v.pad?.refresh,"%.0f",suffix:" Hz"),v.pad?.powerLabel ?? "电池功率",fmt(v.pad?.batteryPower,"%.1f",suffix:" W"))
                 } else {
                 row("风扇 1",fmt(v.fan0RPM,"%.0f",suffix:" rpm"), "风扇 2",fmt(v.fan1RPM,"%.0f",suffix:" rpm"),"CPU 功耗",fmt(r.cpuW,"%.2f",suffix:" W"))
                 }

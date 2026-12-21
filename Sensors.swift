@@ -27,9 +27,8 @@ final class MacSensors {
     func sample(full: Bool) -> SensorValues {
         if OPDSample.detected {
             guard let p = OPDSample.read() else { return SensorValues() }
-            func mean(_ a: [Double]) -> Double? { a.isEmpty ? nil : a.reduce(0, +) / Double(a.count) }
-            return SensorValues(pad: p, cpuCelsius: mean(p.cpu), gpuCelsius: mean(p.gpu),
-                                cpuMaxCelsius: p.cpu.max(), gpuMaxCelsius: p.gpu.max(), batteryCelsius: p.battery)
+            return SensorValues(pad: p, cpuCelsius: p.cpuMean, gpuCelsius: p.gpuMean,
+                                cpuMaxCelsius: p.cpuPeak, gpuMaxCelsius: p.gpuPeak, batteryCelsius: p.battery)
         }
         let data = HXEnergyRead(reader,full ? 1 : 0)
         func valid(_ value: Double) -> Double? { value.isFinite ? value : nil }

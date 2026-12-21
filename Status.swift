@@ -36,7 +36,7 @@ struct BarSnapshot: Equatable {
         ram = Int((15 * (u.usedGiB ?? 0) / max(u.totalGiB ?? 1, 1)).rounded())
         func power(_ x: Double?) -> String { x.map { String(format: $0 < 99.95 ? "%.1f" : "%.0f", $0) } ?? "–" }
         let net = ["↑" + speedText(u.networkTxBps, compact: true), "↓" + speedText(u.networkRxBps, compact: true)]
-        let watts = OPDSample.detected ? ["B " + power(d.sensors.pad?.watts), "° " + power(d.sensors.pad?.hot)] : ["P " + power(d.sensors.psvrWatts), "G " + power(d.gpuW)]
+        let watts = OPDSample.detected ? ["B " + power(d.sensors.pad?.batteryPower), "° " + power(d.sensors.pad?.hot)] : ["P " + power(d.sensors.psvrWatts), "G " + power(d.gpuW)]
         switch strip {
         case .compact: lines = []
         case .network: lines = net

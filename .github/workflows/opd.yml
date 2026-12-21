@@ -2,7 +2,7 @@ name: OPD2515 arm64
 on:
   push:
     branches: [codex/opd2515]
-    paths: ['*.swift', 'tests/opd*.swift', '.github/workflows/opd.yml']
+    paths: ["Vendor/**", "Bridge.h", "OPDProtocol.h", "build.sh", '*.swift', 'tests/opd*.swift', '.github/workflows/opd.yml']
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
           export DEVELOPER_DIR="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)/Contents/Developer"
           xcodebuild -version
           cp tests/opd.swift "$RUNNER_TEMP/SensorCheck.swift"
-          xcrun swiftc -swift-version 6 OPD.swift "$RUNNER_TEMP/SensorCheck.swift" -o "$RUNNER_TEMP/check"
+          xcrun swiftc -swift-version 6 -import-objc-header OPDProtocol.h OPD.swift "$RUNNER_TEMP/SensorCheck.swift" -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
           rustup default stable
           bash build.sh --build-only

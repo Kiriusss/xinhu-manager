@@ -3,3 +3,4 @@
 #include "InputConfig.h"
 #include "ProcessMeter.h"
 #include "BenchCore.h"
+#include "OPDProtocol.h"

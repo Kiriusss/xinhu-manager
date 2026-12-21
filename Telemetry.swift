@@ -111,7 +111,8 @@ final class Telemetry: ObservableObject {
             add("pressure","温度","热压力等级","",p.map { Double($0.pressure) })
             add("hot","温度","全芯片热点","°C",p?.hot)
             add("refresh","显示","面板刷新率","Hz",p?.refresh)
-            add("batW","电池","电池功率（绝对值）","W",p?.watts)
+            add("batW","电池","电池放电功率","W",p?.watts)
+            add("chargeW","电池","电池充电功率（估算）","W",p?.chargeEstimate)
             add("batV","电池","电压","V",p?.volts)
             add("batA","电池","电流（正充负放）","A",p?.amps)
         } else {

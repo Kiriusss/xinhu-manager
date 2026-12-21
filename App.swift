@@ -340,7 +340,8 @@ enum XinhuMain {
             }
             print("Perf",quantity(p.perf,"MHz"),"Prime",quantity(p.prime,"MHz"),"GPU",quantity(p.gpuBusy,"%"))
             print("CPU",quantity(sensors.cpuMaxCelsius,"°C"),"GPU",quantity(sensors.gpuMaxCelsius,"°C"),"hot",quantity(p.hot,"°C"),p.pressureName)
-            print("Battery",quantity(p.percent,"%"),quantity(p.watts,"W"),quantity(p.battery,"°C"),"Panel",quantity(p.refresh,"Hz"))
+            print("Battery",quantity(p.percent,"%"),p.powerLabel,quantity(p.batteryPower,"W"),quantity(p.battery,"°C"),"Panel",quantity(p.refresh,"Hz"))
+            print("OPDTouchControl",PadCenter.running ? "running":"offline",PadState.read() == nil ? "no snapshot":"snapshot available")
             return
         }
         let app = NSApplication.shared
