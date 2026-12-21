@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -15,6 +15,8 @@ jobs:
           persist-credentials: false
       - run: |
           xcodebuild -version
+          xcrun swiftc -swift-version 6 OPD.swift tests/opd.swift -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
           rustup default stable
           bash build.sh --build-only
           ditto -c -k --keepParent "build-only/心狐管理.app" Xinhu-OPD2515.zip
@@ -24,3 +26,4 @@ jobs:
           name: Xinhu-OPD2515
           path: Xinhu-OPD2515.zip
           retention-days: 7
+

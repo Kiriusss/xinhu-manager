@@ -83,7 +83,7 @@ final class Telemetry: ObservableObject {
         if let previous = history.last?.time, data.timestamp < previous { reset() }
         if first == nil { first = data.timestamp }
         hardware = data
-        thermal = ProcessInfo.processInfo.thermalState
+        thermal = data.sensors.pad?.thermal ?? ProcessInfo.processInfo.thermalState
         let u = data.usage, s = data.sensors
         var values = [String: Double]()
         var seen = Set<String>()
@@ -103,6 +103,18 @@ final class Telemetry: ObservableObject {
         add("cpuMax","温度","CPU 最高温区","°C",s.cpuMaxCelsius)
         add("gpuMax","温度","GPU 最高温区","°C",s.gpuMaxCelsius)
         add("batT","温度","电池","°C",s.batteryCelsius)
+        if OPDSample.detected {
+            let p = s.pad
+            add("perf","频率","Perf 核心簇","MHz",p?.perf)
+            add("prime","频率","Prime 核心簇","MHz",p?.prime)
+            add("adreno","频率","Adreno 829","MHz",p?.gpuMHz)
+            add("pressure","温度","热压力等级","",p.map { Double($0.pressure) })
+            add("hot","温度","全芯片热点","°C",p?.hot)
+            add("refresh","显示","面板刷新率","Hz",p?.refresh)
+            add("batW","电池","电池功率（绝对值）","W",p?.watts)
+            add("batV","电池","电压","V",p?.volts)
+            add("batA","电池","电流（正充负放）","A",p?.amps)
+        } else {
         add("fan1","散热","风扇 1","rpm",s.fan0RPM)
         add("fan2","散热","风扇 2","rpm",s.fan1RPM)
         add("totalW","功耗","整机 PSTR","W",s.systemWatts)
@@ -111,6 +123,7 @@ final class Telemetry: ObservableObject {
         add("gpuReport","功耗","GPU Energy","W",s.gpuReportWatts)
         add("gpuClpc","功耗","AppleCLPC","W",s.gpuCLPCWatts)
         add("psvr","功耗","PSVR","W",s.psvrWatts)
+        }
         add("memory","内存","已使用","GiB",u.usedGiB)
         if let total = u.totalGiB, total > 0 {
             add("memoryPct","内存","占用率","%",u.usedGiB.map { $0 / total * 100 })

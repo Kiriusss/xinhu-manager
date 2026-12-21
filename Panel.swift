@@ -209,7 +209,7 @@ struct Panel: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 7) {
-                SectionLine(title: "系统负载", note: "整机功耗  " + fmt(r.systemW, "%.1f", suffix: " W"))
+                SectionLine(title: "系统负载", note: OPDSample.detected ? "芯片热点  " + fmt(r.sensors.pad?.hot,"%.1f",suffix:" °C") : "整机功耗  " + fmt(r.systemW, "%.1f", suffix: " W"))
                 LoadLine(name: "CPU", series: r.cpuLine, value: r.usage.cpuPercent, watts: r.cpuW, temp: r.cpuC)
                 LoadLine(name: "GPU", series: r.gpuLine, value: r.usage.gpuPercent, watts: r.gpuW, temp: r.gpuC)
                 HStack(spacing: 11) {
@@ -240,8 +240,8 @@ struct Panel: View {
                     }.buttonStyle(FoxControl())
                 }
                 row("↓ 下载",speedText(r.usage.networkRxBps),"↑ 上传",speedText(r.usage.networkTxBps),
-                    "PSVR",fmt(r.sensors.psvrWatts,"%.1f",suffix:" W"))
-                    .help("网速汇总 en 系列物理网卡。PSVR 是独立的 SMC 读数。")
+                    OPDSample.detected ? "电池功率" : "PSVR",fmt(OPDSample.detected ? r.sensors.pad?.watts : r.sensors.psvrWatts,"%.1f",suffix:" W"))
+                    .help(OPDSample.detected ? "电池端充放电功率的绝对值" : "网速汇总 en 系列物理网卡。PSVR 是独立的 SMC 读数。")
             }
             FoxRule()
             VStack(spacing: 11) {
@@ -267,16 +267,27 @@ struct Panel: View {
         let mode = u.isCharging == true ? "充电中" : u.onACPower == true ? "外接供电" : u.onACPower == false ? "电池供电" : "供电未知"
         let pressure = [1:"内存压力正常",2:"内存压力偏高",4:"内存压力严重"][u.memoryPressureLevel ?? 0] ?? "内存压力未知"
         return VStack(spacing: 14) {
+            if OPDSample.detected {
+                VStack(spacing: 11) {
+                    SectionLine(title:"OPPO Pad Mini", note: "热压力 · " + (v.pad?.pressureName ?? "未知"))
+                    row("Perf", fmt(v.pad?.perf,"%.0f",suffix:" MHz"),"Prime",fmt(v.pad?.prime,"%.0f",suffix:" MHz"),"Adreno",fmt(v.pad?.gpuMHz,"%.0f",suffix:" MHz"))
+                }
+            } else {
             VStack(spacing: 11) {
                 SectionLine(title: "GPU 功耗", note: v.gpuPowerSource ?? "等待有效采样")
                 row("GPU Energy", fmt(v.gpuReportWatts,"%.2f",suffix:" W"), "AppleCLPC", fmt(v.gpuCLPCWatts,"%.2f",suffix:" W"),
                     "整机 PSTR",fmt(v.systemWatts,"%.1f",suffix:" W"))
             }.help("当两路功耗差值同时超过 1 W 和较大读数的 25% 时，概览隐藏 GPU 主读数。整机功耗由 SMC 独立采集。")
+            }
             FoxRule()
             VStack(spacing: 11) {
                 SectionLine(title: "散热与电池", note: mode + "  ·  " + fmt(u.batteryPercent,"%.0f",suffix:"%"))
                 row("CPU 最高",fmt(v.cpuMaxCelsius,"%.1f",suffix:" °C"), "GPU 最高",fmt(v.gpuMaxCelsius,"%.1f",suffix:" °C"),"电池温度",fmt(v.batteryCelsius,"%.1f",suffix:" °C"))
+                if OPDSample.detected {
+                    row("芯片热点",fmt(v.pad?.hot,"%.1f",suffix:" °C"),"刷新率",fmt(v.pad?.refresh,"%.0f",suffix:" Hz"),v.pad?.powerLabel ?? "电池功率",fmt(v.pad?.watts,"%.1f",suffix:" W"))
+                } else {
                 row("风扇 1",fmt(v.fan0RPM,"%.0f",suffix:" rpm"), "风扇 2",fmt(v.fan1RPM,"%.0f",suffix:" rpm"),"CPU 功耗",fmt(r.cpuW,"%.2f",suffix:" W"))
+                }
             }.help("温度为本次采样中各 CPU、GPU 温区的最高值。风扇转速为只读数据。")
             FoxRule()
             VStack(spacing: 11) {

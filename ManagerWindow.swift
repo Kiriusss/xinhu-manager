@@ -35,9 +35,14 @@ final class ManagerWindow: NSObject, NSWindowDelegate {
         w.toolbar = toolbar
         w.isReleasedWhenClosed = false
         w.contentViewController = host
-        w.contentMinSize = NSSize(width:930,height:605)
+        w.contentMinSize = NSSize(width:OPDSample.detected ? 680 : 930,height:OPDSample.detected ? 490 : 605)
         w.center()
         w.setFrameAutosaveName("XinhuManagerCenter")
+        if OPDSample.detected, let screen = w.screen ?? NSScreen.main {
+            let area = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+            w.setFrame(NSRect(x: area.midX - min(550,area.width/2), y: area.midY - min(370,area.height/2),
+                              width:min(1100,area.width),height:min(740,area.height)), display:false)
+        }
         w.delegate = self
         self.window = w
         model.live.refreshProfile()
@@ -165,7 +170,19 @@ struct CenterView: View {
     private static let fox = Bundle.main.url(forResource:"PanelFox",withExtension:"png").flatMap(NSImage.init(contentsOf:))
     @State private var hover: CenterPage?
     var body: some View {
+        GeometryReader { geo in
+        let narrow = OPDSample.detected && geo.size.width < 970
         HStack(spacing:0) {
+            if narrow {
+                VStack(spacing:8) {
+                    ForEach(CenterPage.allCases) { page in
+                        Button { session.page = page } label: {
+                            Image(systemName:page.symbol).frame(width:44,height:42)
+                                .background(session.page == page ? FoxStyle.accent.opacity(0.16) : Color.clear,in:.rect(cornerRadius:10))
+                        }.buttonStyle(.plain).help(page.rawValue).accessibilityLabel(page.rawValue)
+                    }
+                }.padding(.top,46).padding(.horizontal,10).frame(maxHeight:.infinity,alignment:.top)
+            } else {
             sidebar
                 .frame(width:202)
                 .background {
@@ -173,6 +190,7 @@ struct CenterView: View {
                         .clipShape(.rect(cornerRadius:21))
                 }
                 .padding(9)
+            }
             Group {
                 switch session.page {
                 case .home: OverviewPage(live:live) { session.page = $0 }
@@ -187,6 +205,7 @@ struct CenterView: View {
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
                 .padding(.top,10).padding(.trailing,4)
+        }
         }
         .background(Color(nsColor:.windowBackgroundColor))
         .tint(FoxStyle.accent)
@@ -218,7 +237,7 @@ struct CenterView: View {
                 Circle().fill(live.thermal == .nominal ? Color.green : .orange).frame(width:7,height:7)
                 Text("热压力" + heatStatus(live.thermal))
                 Spacer()
-                Text(live.display("totalW")).monospacedDigit()
+                Text(live.display(OPDSample.detected ? "batT" : "totalW")).monospacedDigit()
             }.font(.system(size:11.5,weight:.medium)).foregroundStyle(.secondary).padding(.horizontal,6)
         }.padding(.horizontal,12).padding(.top,37).padding(.bottom,18)
     }
@@ -235,7 +254,7 @@ struct CenterView: View {
                         Spacer()
                     }
                     .foregroundStyle(chosen ? FoxStyle.accent : Color.primary)
-                    .padding(.horizontal,11).frame(height:lab.run == nil ? 33 : 30)
+                    .padding(.horizontal,11).frame(height:OPDSample.detected ? 39 : (lab.run == nil ? 33 : 30))
                     .background(chosen ? FoxStyle.accent.opacity(0.115) : Color.primary.opacity(hover == page ? 0.05 : 0),in:.rect(cornerRadius:9))
                 }.buttonStyle(FoxControl()).onHover { yes in hover = yes ? page : nil }
                     .accessibilityAddTraits(chosen ? .isSelected : [])

@@ -55,6 +55,11 @@ private actor Meter {
         let s = sensors.sample(full: full)
         values.sensors = s
         values.usage = util.sample()
+        if let pad = s.pad {
+            values.usage.gpuPercent = pad.gpuBusy
+            values.usage.batteryPercent = pad.percent ?? values.usage.batteryPercent
+            values.usage.onACPower = pad.plugged ?? values.usage.onACPower
+        }
         values.cpuW = s.cpuWatts
         values.gpuW = s.gpuWatts
         values.systemW = s.systemWatts
@@ -374,7 +379,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if CommandLine.arguments.contains("--resume-awake"), !ctl.keepingAwake { ctl.toggleKeepAwake() }
         drawStatus()
         ctl.startPolling(expanded: false)
-        if CommandLine.arguments.contains("--center") { showCenter() }
+        if CommandLine.arguments.contains("--center") || (OPDSample.detected && !CommandLine.arguments.contains("--show")) { showCenter() }
         else if CommandLine.arguments.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.show() }
         }

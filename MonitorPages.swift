@@ -115,7 +115,7 @@ struct LivePlot: View {
                         if let idx {
                             ctx.fill(Path(CGRect(x:x(idx),y:7,width:1,height:h)),with:.color(.secondary.opacity(0.45)))
                         }
-                    }.contentShape(Rectangle()).onContinuousHover { state in
+                    }.contentShape(Rectangle()).onTapGesture { p in cursor = min(1,max(0,p.x / max(1,geo.size.width))) }.onContinuousHover { state in
                         if case .active(let p) = state { cursor = min(1,max(0,p.x / max(1,geo.size.width))) }
                         else { cursor = nil }
                     }
@@ -141,6 +141,12 @@ struct OverviewPage: View {
     let go: (CenterPage) -> Void
     @State private var kind = PlotKind.use
     @State private var seconds = 60
+    private var pad: Bool { OPDSample.detected }
+    private var plotKeys: [String] {
+        if pad && kind == .fans { return ["perf","prime","adreno"] }
+        if pad && kind == .power { return ["batW"] }
+        return kind.keys
+    }
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:21) {
@@ -150,22 +156,26 @@ struct OverviewPage: View {
                         .buttonStyle(.borderedProminent)
                 }
                 HStack(spacing:16) {
-                    InsightNumber(label:"CPU 占用",value:live.display("cpu"),note:live.display("cpuT") + "   " + live.display("cpuW"))
-                    InsightNumber(label:"GPU 占用",value:live.display("gpu"),note:live.display("gpuT") + "   " + live.display("gpuW"))
+                    InsightNumber(label:"CPU 占用",value:live.display("cpu"),note:live.display("cpuT") + "   " + live.display(pad ? "perf" : "cpuW"))
+                    InsightNumber(label:"GPU 占用",value:live.display("gpu"),note:live.display("gpuT") + "   " + live.display(pad ? "adreno" : "gpuW"))
                     InsightNumber(label:"统一内存",value:live.display("memory"),note:live.display("memoryPct") + " 已使用")
-                    InsightNumber(label:"整机功耗",value:live.display("totalW"),note:"PSVR   " + live.display("psvr"))
+                    if pad {
+                        InsightNumber(label:live.hardware.sensors.pad?.powerLabel ?? "电池功率",value:live.display("batW"),note:live.display("batT"))
+                    } else {
+                        InsightNumber(label:"整机功耗",value:live.display("totalW"),note:"PSVR   " + live.display("psvr"))
+                    }
                 }.padding(.vertical,3)
                 Divider()
                 HStack {
                     Picker("趋势",selection:$kind) {
-                        ForEach(PlotKind.allCases) { k in Text(k.rawValue).tag(k) }
+                        ForEach(PlotKind.allCases) { k in Text(pad && k == .fans ? "频率" : k.rawValue).tag(k) }
                     }.pickerStyle(.segmented).labelsHidden()
                     Spacer(minLength:10)
                     Picker("时间",selection:$seconds) {
                         Text("1 分钟").tag(60); Text("5 分钟").tag(300); Text("15 分钟").tag(900)
                     }.labelsHidden().frame(width:96)
                 }
-                LivePlot(live:live,keys:kind.keys,seconds:seconds,height:174)
+                LivePlot(live:live,keys:plotKeys,seconds:seconds,height:174)
                 Divider()
                 HStack(alignment:.top,spacing:34) {
                     VStack(spacing:13) {
@@ -178,13 +188,13 @@ struct OverviewPage: View {
                     Divider()
                     VStack(spacing:13) {
                         SectionLine(title:"散热与供电")
-                        line("fan","风扇 1 / 2","fan1","fan2")
+                        if pad { line("cpu","Perf / Prime","perf","prime") } else { line("fan","风扇 1 / 2","fan1","fan2") }
                         line("battery.75percent", live.hardware.usage.isCharging == true ? "电池 · 充电中" : "电池电量","bat")
                         line("thermometer.medium","最高温区  CPU / GPU","cpuMax","gpuMax")
                         HStack {
-                            Text("GPU 功耗来源").foregroundStyle(.secondary)
+                            Text(pad ? "热点 · 热压力" : "GPU 功耗来源").foregroundStyle(.secondary)
                             Spacer()
-                            Text(live.hardware.sensors.gpuPowerSource ?? "等待采样").font(.system(size:12)).lineLimit(1).minimumScaleFactor(0.75)
+                            Text(pad ? live.display("hot") + " · " + (live.hardware.sensors.pad?.pressureName ?? "未知") : (live.hardware.sensors.gpuPowerSource ?? "等待采样")).font(.system(size:12)).lineLimit(1).minimumScaleFactor(0.75)
                         }
                     }
                 }.font(.system(size:12.5))

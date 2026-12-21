@@ -25,6 +25,11 @@ enum HardwareProfile {
 
         let process = ProcessInfo.processInfo
         let os = process.operatingSystemVersion
+        if OPDSample.detected {
+            add("system.device", "系统", "设备", "OPPO Pad Mini · OPD2515")
+            add("system.driver", "系统", "硬件遥测", OPDSample.read() == nil ? "格式不兼容或暂不可用" : "UniXNU · CoreTelemetry v1")
+            add("system.profile", "系统", "温控档位（读取时）", sysInt("kern.opd2515.thermal_profile").flatMap { [0:"均衡",1:"性能",2:"传统"][Int($0)] })
+        }
         add("system.model", "系统", "机型标识", sysString("hw.model"))
         add("system.os", "系统", "操作系统", "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
         add("system.build", "系统", "构建版本", sysString("kern.osversion"))

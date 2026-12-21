@@ -80,6 +80,9 @@ final class TestLab: ObservableObject {
             record.counts[id,default:0] += 1
         }
         run = record
+        if OPDSample.detected && ((point.values["pressure"] ?? 3) >= 2 || (point.values["hot"] ?? 160) >= 90) {
+            stop("平板热压力过高或遥测不可用"); return
+        }
         if let cutoff {
             let hottest = [point.values["cpuMax"],point.values["gpuMax"]].compactMap { $0 }.max()
             if let hottest, hottest >= Double(cutoff) { stop("已触发 \(cutoff) °C 温度上限") }
@@ -129,6 +132,11 @@ final class TestLab: ObservableObject {
         guard thermal != .serious && thermal != .critical else {
             notice = "系统热压力过高，暂不启动测试。"
             return
+        }
+        if OPDSample.detected {
+            guard let p = OPDSample.read(), p.pressure < 2, let t = p.hot, t < 85 else {
+                notice = "平板温度过高或遥测不可用，暂不启动测试。"; return
+            }
         }
         cutoff = limit
         stopReason = nil
