@@ -7,14 +7,14 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: |
-          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)/Contents/Developer"
+          test "$(uname -m)" = arm64
           xcodebuild -version
           cp tests/opd.swift "$RUNNER_TEMP/SensorCheck.swift"
           xcrun swiftc -swift-version 6 -import-objc-header OPDProtocol.h OPD.swift "$RUNNER_TEMP/SensorCheck.swift" -o "$RUNNER_TEMP/check"

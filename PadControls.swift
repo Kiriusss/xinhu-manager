@@ -105,7 +105,7 @@ enum PadSwitch: String, CaseIterable {
     }
 }
 
-struct PadControls: View {
+@MainActor struct PadControls: View {
     @State private var state: PadState?
     @State private var pending: PadSwitch?
     @State private var notice: String?
@@ -154,7 +154,7 @@ struct PadControls: View {
                                 }.toggleStyle(.switch)
                             }
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 5)
-                            .background(.primary.opacity(0.045), in: .rect(cornerRadius: 12))
+                            .background(Color.primary.opacity(0.045), in: .rect(cornerRadius: 12))
                         }
                     }.disabled(pending != nil)
                     Text("关闭虚拟触控板会恢复直触。当前模式 · " + (["touch":"直触","trackpad":"触控板","mouse":"鼠标"][state.touchMode] ?? "未知"))

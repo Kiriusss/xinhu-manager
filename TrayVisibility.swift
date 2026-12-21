@@ -401,20 +401,19 @@ final class TrayVisibility: ObservableObject {
     func apply(_ desired: Set<TrayApp>, manual: Bool = false) {
         serial &+= 1
         let token = serial
-        queue.async { [weak self, queue, coordinator] in
+        let report: @MainActor @Sendable (String) -> Void = { [weak self] value in
+            if self?.serial == token { self?.message = value }
+        }
+        queue.async { [queue, coordinator] in
             let status = coordinator.reconcile(desired, manual: manual)
-            Task { @MainActor in
-                if self?.serial == token { self?.message = status }
-            }
+            Task { @MainActor in report(status) }
             guard coordinator.needsCheck else { return }
             let revision = coordinator.revision
-            queue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self, coordinator] in
+            queue.asyncAfter(deadline: .now() + .seconds(2)) { [coordinator] in
                 guard revision == coordinator.revision else { return }
                 let issue = coordinator.check()
                 guard !issue.isEmpty else { return }
-                Task { @MainActor in
-                    if self?.serial == token { self?.message = issue }
-                }
+                Task { @MainActor in report(issue) }
             }
         }
     }
