@@ -51,13 +51,13 @@ ICON_DIR="${BUILD_ROOT}/AppIcon.icon"
 mkdir -p "$ICON_DIR/Assets"
 cp "$ROOT/AppIcon.json" "$ICON_DIR/icon.json"
 cp "$ICON_SRC" "$ICON_DIR/Assets/XinhuManager.png"
-if xcrun --find actool >/dev/null 2>&1; then
+if [[ "${XINHU_CLASSIC_ICON:-0}" != 1 ]] && xcrun --find actool >/dev/null 2>&1; then
   xcrun actool "$ICON_DIR" --compile "$RES" --platform macosx --target-device mac \
     --minimum-deployment-target 26.0 --app-icon AppIcon --output-format human-readable-text \
     --output-partial-info-plist "$BUILD_ROOT/AppIcon-info.plist" --warnings --notices
   test -s "$RES/Assets.car"
 else
-  # Command Line Tools alone lack actool. Use the same artwork as a classic app icon.
+  # CLT and headless macOS 15 runners use the same artwork as a classic icon.
   SET="$BUILD_ROOT/AppIcon.iconset"
   mkdir -p "$SET"
   for size in 16 32 128 256 512; do
