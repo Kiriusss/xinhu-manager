@@ -77,13 +77,13 @@ final class Monitor: ObservableObject {
     let tray = TrayVisibility()
     // These preferences are independent of tab placement. Both integrations
     // remain reachable from the gear menu even if their tabs are unpinned.
-    @Published var hideVerge = UserDefaults.standard.object(forKey: "tray.hide.verge") as? Bool ?? true {
+    @Published var hideVerge = UserDefaults.standard.object(forKey: "tray.hide.verge") as? Bool ?? !OPDSample.detected {
         didSet {
             UserDefaults.standard.set(hideVerge, forKey: "tray.hide.verge")
             applyTrayPreferences()
         }
     }
-    @Published var hideUsage = UserDefaults.standard.object(forKey: "tray.hide.usage") as? Bool ?? true {
+    @Published var hideUsage = UserDefaults.standard.object(forKey: "tray.hide.usage") as? Bool ?? !OPDSample.detected {
         didSet {
             UserDefaults.standard.set(hideUsage, forKey: "tray.hide.usage")
             applyTrayPreferences()

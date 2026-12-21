@@ -17,6 +17,11 @@ BUILD="${BUILD_ROOT}/${APP_NAME}.app"
 ICON_SRC="${ROOT}/XinhuManager.png"
 SWIFT=("$ROOT/PadControls.swift" "$ROOT/OPD.swift" "$ROOT/DesktopProcesses.swift" "$ROOT/ManagerWindow.swift" "$ROOT/UtilitiesPage.swift" "$ROOT/CodexRepair.swift" "$ROOT/CodexDoctor.swift" "$ROOT/Telemetry.swift" "$ROOT/MonitorPages.swift" "$ROOT/TestLab.swift" "$ROOT/TestPages.swift" "$ROOT/HardwareProfile.swift" "$ROOT/ExtraSensors.swift" "$ROOT/BenchEngine.swift" "$ROOT/CleanerEngine.swift" "$ROOT/CleanerPage.swift" "$ROOT/LargeFileScan.swift" "$ROOT/LargeFilePage.swift" "$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/QuickModules.swift" "$ROOT/QuickLayout.swift" "$ROOT/TrayVisibility.swift" "$ROOT/TrayRefresh.swift" "$ROOT/VergeControl.swift" "$ROOT/VergeSystemProxy.swift" "$ROOT/RequestLog.swift" "$ROOT/CCUsage.swift" "$ROOT/UsagePanel.swift" "$ROOT/VergeStatus.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
 PLIST="${ROOT}/Info.plist"
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+# CLT 27 ships SwiftUI 27 interfaces without the State macro plugin.
+if ! xcrun --find actool >/dev/null 2>&1 && xcrun --sdk macosx26.5 --show-sdk-path >/dev/null 2>&1; then
+  SDK="$(xcrun --sdk macosx26.5 --show-sdk-path)"
+fi
 
 rm -rf "${BUILD}" "${BUILD_ROOT}/AppIcon.icon"
 mkdir -p "${BUILD}/Contents/MacOS" "${BUILD}/Contents/Resources"
@@ -30,7 +35,7 @@ xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$B
   -swift-version 6 -parse-as-library \
   -O \
   -target arm64-apple-macos26.0 \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
+  -sdk "$SDK" \
   -framework Metal -framework SystemConfiguration -framework CoreGraphics -framework AppKit -framework SwiftUI -framework ServiceManagement -framework IOKit \
   -o "${BUILD}/Contents/MacOS/${BIN_NAME}" \
   "${SWIFT[@]}"
@@ -46,10 +51,23 @@ ICON_DIR="${BUILD_ROOT}/AppIcon.icon"
 mkdir -p "$ICON_DIR/Assets"
 cp "$ROOT/AppIcon.json" "$ICON_DIR/icon.json"
 cp "$ICON_SRC" "$ICON_DIR/Assets/XinhuManager.png"
-xcrun actool "$ICON_DIR" --compile "$RES" --platform macosx --target-device mac \
-  --minimum-deployment-target 26.0 --app-icon AppIcon --output-format human-readable-text \
-  --output-partial-info-plist "$BUILD_ROOT/AppIcon-info.plist" --warnings --notices
-test -s "$RES/AppIcon.icns" && test -s "$RES/Assets.car" || exit 1
+if xcrun --find actool >/dev/null 2>&1; then
+  xcrun actool "$ICON_DIR" --compile "$RES" --platform macosx --target-device mac \
+    --minimum-deployment-target 26.0 --app-icon AppIcon --output-format human-readable-text \
+    --output-partial-info-plist "$BUILD_ROOT/AppIcon-info.plist" --warnings --notices
+  test -s "$RES/Assets.car"
+else
+  # Command Line Tools alone lack actool. Use the same artwork as a classic app icon.
+  SET="$BUILD_ROOT/AppIcon.iconset"
+  mkdir -p "$SET"
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$ICON_SRC" --out "$SET/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((size * 2))" "$((size * 2))" "$ICON_SRC" --out "$SET/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil --convert icns "$SET" -o "$RES/AppIcon.icns"
+  plutil -remove CFBundleIconName "$BUILD/Contents/Info.plist"
+fi
+test -s "$RES/AppIcon.icns"
 sips -Z 126 "$ICON_SRC" --out "$RES/PanelFox.png" >/dev/null
 
 codesign --force --deep --sign - "${BUILD}" >/dev/null
