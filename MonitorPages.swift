@@ -14,18 +14,29 @@ struct InsightNumber: View {
     }
 }
 
-enum PlotKind: String, CaseIterable, Identifiable {
-    case use = "负载", temperature = "温度", power = "功耗", ram = "内存", network = "网络", disk = "磁盘", fans = "风扇"
+enum PlotKind: Hashable, CaseIterable, Identifiable {
+    case use, temperature, power, ram, network, disk, fans
+    var rawValue: String {
+        switch self {
+        case .use: "负载"
+        case .temperature: "温度"
+        case .power: OPDSample.detected ? "电池" : "功耗"
+        case .ram: "内存"
+        case .network: "网络"
+        case .disk: "磁盘"
+        case .fans: OPDSample.detected ? "频率" : "风扇"
+        }
+    }
     var id: Self { self }
     var keys: [String] {
         switch self {
         case .use: ["cpu","gpu"]
         case .temperature: ["cpuMax","gpuMax"]
-        case .power: ["cpuW","gpuW","totalW"]
+        case .power: OPDSample.detected ? ["batW","chargeW"] : ["cpuW","gpuW","totalW"]
         case .ram: ["memory","compressed","swap"]
         case .network: ["rx","tx"]
         case .disk: ["read","write"]
-        case .fans: ["fan1","fan2"]
+        case .fans: OPDSample.detected ? ["perf","prime","adreno"] : ["fan1","fan2"]
         }
     }
 }
@@ -142,15 +153,10 @@ struct OverviewPage: View {
     @State private var kind = PlotKind.use
     @State private var seconds = 60
     private var pad: Bool { OPDSample.detected }
-    private var plotKeys: [String] {
-        if pad && kind == .fans { return ["perf","prime","adreno"] }
-        if pad && kind == .power { return ["batW","chargeW"] }
-        return kind.keys
-    }
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:21) {
-                CenterTitle("系统概览", live.machine + "  ·  " + (live.fact("system.os") ?? "macOS")) {
+                CenterTitle("系统概览", pad ? live.machine : live.machine + "  ·  " + (live.fact("system.os") ?? "macOS")) {
                     if pad { Button { go(.pad) } label: { Label("平板控制",systemImage:"slider.horizontal.3") } }
                     Button { go(.sensors) } label: { Label("全部传感器",systemImage:"waveform.path.ecg") }
                     Button { go(.score) } label: { Label("性能跑分",systemImage:"gauge.with.dots.needle.67percent") }
@@ -159,7 +165,7 @@ struct OverviewPage: View {
                 HStack(spacing:16) {
                     InsightNumber(label:"CPU 占用",value:live.display("cpu"),note:live.display("cpuT") + "   " + live.display(pad ? "perf" : "cpuW"))
                     InsightNumber(label:"GPU 占用",value:live.display("gpu"),note:live.display("gpuT") + "   " + live.display(pad ? "adreno" : "gpuW"))
-                    InsightNumber(label:"统一内存",value:live.display("memory"),note:live.display("memoryPct") + " 已使用")
+                    InsightNumber(label:pad ? "已用内存" : "统一内存",value:live.display("memory"),note:pad ? "总计 " + HardwareProfile.padMemory : live.display("memoryPct") + " 已使用")
                     if pad {
                         InsightNumber(label:live.hardware.sensors.pad?.powerLabel ?? "电池功率",value:live.display(live.hardware.sensors.pad?.chargeEstimate == nil ? "batW" : "chargeW"),note:live.display("batT"))
                     } else {
@@ -169,14 +175,14 @@ struct OverviewPage: View {
                 Divider()
                 HStack {
                     Picker("趋势",selection:$kind) {
-                        ForEach(PlotKind.allCases) { k in Text(pad && k == .fans ? "频率" : k.rawValue).tag(k) }
+                        ForEach(PlotKind.allCases) { k in Text(k.rawValue).tag(k) }
                     }.pickerStyle(.segmented).labelsHidden()
                     Spacer(minLength:10)
                     Picker("时间",selection:$seconds) {
                         Text("1 分钟").tag(60); Text("5 分钟").tag(300); Text("15 分钟").tag(900)
                     }.labelsHidden().frame(width:96)
                 }
-                LivePlot(live:live,keys:plotKeys,seconds:seconds,height:174)
+                LivePlot(live:live,keys:kind.keys,seconds:seconds,height:174)
                 Divider()
                 HStack(alignment:.top,spacing:34) {
                     VStack(spacing:13) {

@@ -35,9 +35,12 @@ struct LabRecord: Codable, Identifiable, Sendable {
         return text.joined(separator:"\n")
     }
     static let channels = [("cpu","CPU 占用","%"),("gpu","GPU 占用","%"),
-                          ("cpuMax","CPU 最高温区","°C"),("gpuMax","GPU 最高温区","°C"),
+                          ("cpuMax","CPU 最高温区","°C"),("gpuMax","GPU 最高温区","°C")] +
+        (OPDSample.detected ? [("hot","芯片热点","°C"),("batT","电池温度","°C"),
+                              ("perf","Perf","MHz"),("prime","Prime","MHz"),("adreno","Adreno","MHz"),
+                              ("batW","电池放电","W"),("chargeW","充电估算","W")] : [
                           ("cpuW","CPU 功耗","W"),("gpuW","GPU 功耗","W"),("totalW","整机功耗","W"),
-                          ("fan1","风扇 1","rpm"),("fan2","风扇 2","rpm")]
+                          ("fan1","风扇 1","rpm"),("fan2","风扇 2","rpm")])
 }
 
 @MainActor

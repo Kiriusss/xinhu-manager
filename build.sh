@@ -15,7 +15,7 @@ elif [[ "$#" != 0 ]]; then
 fi
 BUILD="${BUILD_ROOT}/${APP_NAME}.app"
 ICON_SRC="${ROOT}/XinhuManager.png"
-SWIFT=("$ROOT/PadControls.swift" "$ROOT/OPD.swift" "$ROOT/DesktopProcesses.swift" "$ROOT/ManagerWindow.swift" "$ROOT/UtilitiesPage.swift" "$ROOT/CodexRepair.swift" "$ROOT/CodexDoctor.swift" "$ROOT/Telemetry.swift" "$ROOT/MonitorPages.swift" "$ROOT/TestLab.swift" "$ROOT/TestPages.swift" "$ROOT/HardwareProfile.swift" "$ROOT/ExtraSensors.swift" "$ROOT/BenchEngine.swift" "$ROOT/CleanerEngine.swift" "$ROOT/CleanerPage.swift" "$ROOT/LargeFileScan.swift" "$ROOT/LargeFilePage.swift" "$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/QuickModules.swift" "$ROOT/QuickLayout.swift" "$ROOT/TrayVisibility.swift" "$ROOT/TrayRefresh.swift" "$ROOT/VergeControl.swift" "$ROOT/VergeSystemProxy.swift" "$ROOT/RequestLog.swift" "$ROOT/CCUsage.swift" "$ROOT/UsagePanel.swift" "$ROOT/VergeStatus.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
+SWIFT=("$ROOT/PadControls.swift" "$ROOT/OPD.swift" "$ROOT/DesktopProcesses.swift" "$ROOT/ManagerWindow.swift" "$ROOT/UtilitiesPage.swift" "$ROOT/CodexRepair.swift" "$ROOT/CodexDoctor.swift" "$ROOT/Telemetry.swift" "$ROOT/MonitorPages.swift" "$ROOT/TestLab.swift" "$ROOT/TestPages.swift" "$ROOT/HardwareProfile.swift" "$ROOT/ExtraSensors.swift" "$ROOT/BenchEngine.swift" "$ROOT/CleanerEngine.swift" "$ROOT/CleanerPage.swift" "$ROOT/LargeFileScan.swift" "$ROOT/LargeFilePage.swift" "$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/QuickModules.swift" "$ROOT/QuickLayout.swift" "$ROOT/TrayVisibility.swift" "$ROOT/TrayRefresh.swift" "$ROOT/VergeControl.swift" "$ROOT/VergeSystemProxy.swift" "$ROOT/RequestLog.swift" "$ROOT/CCUsage.swift" "$ROOT/UsagePanel.swift" "$ROOT/VergeStatus.swift" "$ROOT/Status.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
 PLIST="${ROOT}/Info.plist"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 # CLT 27 ships SwiftUI 27 interfaces without the State macro plugin.
@@ -30,8 +30,12 @@ xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/ProcessMete
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/Hardware.cpp" -o "$BUILD_ROOT/Hardware.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -fobjc-arc -c "$ROOT/Energy.mm" -o "$BUILD_ROOT/Energy.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -fobjc-arc -c "$ROOT/BenchCore.mm" -o "$BUILD_ROOT/BenchCore.o"
-bash "$ROOT/build-input.sh" "$BUILD_ROOT"
-xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$BUILD_ROOT"/{Hardware,Energy,ProcessMeter,BenchCore}.o "$BUILD_ROOT/libxinhuinput.a" -lc++ -lsqlite3 -framework Carbon \
+source "$ROOT/build-variant.sh"
+if [[ "$XINHU_TABLET" != 1 ]]; then
+  bash "$ROOT/build-input.sh" "$BUILD_ROOT"
+  SWIFT+=("$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/Modules.swift" "$ROOT/Engine.swift")
+fi
+xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$BUILD_ROOT"/{Hardware,Energy,ProcessMeter,BenchCore}.o "${VARIANT_ARGS[@]}" -lc++ -lsqlite3 -framework Carbon \
   -swift-version 6 -parse-as-library \
   -O \
   -target arm64-apple-macos26.0 \
@@ -40,7 +44,9 @@ xcrun swiftc -whole-module-optimization -import-objc-header "$ROOT/Bridge.h" "$B
   -o "${BUILD}/Contents/MacOS/${BIN_NAME}" \
   "${SWIFT[@]}"
 
-cp "$ROOT/MODULES.md" "$BUILD/Contents/Resources/"
+if [[ "$XINHU_TABLET" != 1 ]]; then
+  cp "$ROOT/MODULES.md" "$BUILD/Contents/Resources/"
+fi
 cp "$ROOT/Vendor/OPD2515/LICENSE" "$BUILD/Contents/Resources/OPD2515-LICENSE.txt"
 cp "${PLIST}" "${BUILD}/Contents/Info.plist"
 
@@ -81,10 +87,10 @@ if [[ -e "$DEST" ]]; then
   test ! -L "$DEST"
   test "$(plutil -extract CFBundleIdentifier raw "$DEST/Contents/Info.plist")" = local.kirius.xinhu-manager
   if pgrep -x XinhuManager >/dev/null; then
-    echo '请先退出心狐管理，再安装新版。推理服务可以保持运行。' >&2
+    echo '请先退出心狐管理，再安装新版。' >&2
     exit 1
   fi
-  PREV="$HOME/.local/share/qwen4-splash/backup/panel-$(date +%Y%m%d%H%M%S).app.saved"
+  PREV="$HOME/Library/Application Support/XinhuManager/Backups/panel-$(date +%Y%m%d%H%M%S).app.saved"
   mkdir -p "$(dirname "$PREV")"
   mv "$DEST" "$PREV"
 fi

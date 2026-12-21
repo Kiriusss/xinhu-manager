@@ -1,42 +1,133 @@
 import SwiftUI
 import AppKit
+import Darwin
 
 /// A single registry for the popover, the gear menu and status item shortcuts.
 /// Local JSON modules stay in their restricted, read-only catalog.
 extension QuickModule {
     var title: String {
         switch self {
+#if !XINHU_TABLET
         case .sync: "同步"
         case .input: "输入法"
+#endif
         case .verge: "Clash Verge"
         case .usage: "CC Switch"
+#if !XINHU_TABLET
         case .local: "本地扩展"
+#endif
         }
     }
     var menuTitle: String {
         switch self {
         case .verge: "Clash Verge 管理"
         case .usage: "CC Switch 用量"
+#if !XINHU_TABLET
         case .sync, .input, .local: title
+#endif
         }
     }
     var symbol: String {
         switch self {
+#if !XINHU_TABLET
         case .sync: "arrow.triangle.2.circlepath"
         case .input: "keyboard"
+#endif
         case .verge: "network"
         case .usage: "chart.bar.fill"
+#if !XINHU_TABLET
         case .local: "puzzlepiece.extension"
+#endif
         }
     }
     var bundleID: String? {
         switch self {
         case .verge: "io.github.clash-verge-rev.clash-verge-rev"
         case .usage: "com.ccswitch.desktop"
+#if !XINHU_TABLET
         case .sync, .input, .local: nil
+#endif
         }
     }
 }
+
+extension QuickModule {
+    @MainActor func openApp(failure: @escaping @MainActor @Sendable () -> Void) {
+#if XINHU_TABLET
+        guard let id = bundleID else { return failure() }
+        let roots = [URL(fileURLWithPath: "/Applications"),
+                     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+        for root in roots {
+            let url = root.appendingPathComponent(title + ".app")
+            guard TabletAppCheck.verify(url, id: id) else { continue }
+            NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, error in
+                if error != nil { Task { @MainActor in failure() } }
+            }
+            return
+        }
+        failure()
+#else
+        FoxModules.open(self, failure: failure)
+#endif
+    }
+}
+
+#if XINHU_TABLET
+// Match FoxDisk's path, local volume, identity and executable checks without loading its catalog.
+private enum TabletAppCheck {
+    // Reject links in any path component, non-regular files, and non-local mounts.
+    // Limit reads even if a writer replaces or grows a file during the scan.
+    private static func descriptor(_ url: URL) -> Int32 {
+        let flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY
+        let fd = Darwin.open(url.path, flags)
+        guard fd >= 0 else { return -1 }
+        var fs = statfs()
+        guard fstatfs(fd, &fs) == 0, fs.f_flags & UInt32(MNT_LOCAL) != 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    private static func bytes(_ url: URL, limit: Int) -> Data? {
+        let fd = descriptor(url)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= limit else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? handle.read(upToCount: limit + 1), data.count == info.st_size else { return nil }
+        return data
+    }
+
+    private static func safe(_ text: String, max: Int) -> Bool {
+        !text.isEmpty && text.count <= max && text.utf8.count <= max * 4 &&
+        text == text.trimmingCharacters(in: .whitespacesAndNewlines) &&
+        !text.unicodeScalars.contains { CharacterSet.controlCharacters.union(.newlines).contains($0) }
+    }
+
+    private static func component(_ name: String) -> Bool {
+        safe(name, max: 96) && !name.hasPrefix(".") &&
+        !name.contains(where: { "/\\:".contains($0) })
+    }
+
+    static func verify(_ url: URL, id: String) -> Bool {
+        guard let data = bytes(url.appendingPathComponent("Contents/Info.plist"), limit: 524288),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              info["CFBundleIdentifier"] as? String == id,
+              info["CFBundlePackageType"] as? String == "APPL",
+              let binary = info["CFBundleExecutable"] as? String, component(binary) else { return false }
+        let fd = descriptor(url.appendingPathComponent("Contents/MacOS/" + binary))
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var infoFile = stat()
+        guard fstat(fd, &infoFile) == 0, infoFile.st_mode & S_IFMT == S_IFREG,
+              infoFile.st_mode & 0o111 != 0 else { return false }
+        return true
+    }
+}
+#endif
 
 struct QuickModulesView: View {
     @Binding var selection: QuickModule
@@ -48,12 +139,18 @@ struct QuickModulesView: View {
     @State private var failed: QuickModule?
 
     var body: some View {
+#if XINHU_TABLET
+        let current = pinned ?? selection
+#else
         let current = pinned ?? (moreItems.contains(selection) ? selection : moreItems.first ?? .local)
+#endif
         VStack(spacing: 10) {
             if pinned == nil && moreItems.count > 1 { tabs(current) }
             switch current {
+#if !XINHU_TABLET
             case .sync: FoxModulesView(section: .sync)
             case .input: FoxModulesView(section: .input)
+#endif
             case .verge:
                 let remaining = VergeSwitch.allCases.filter { !shortcuts.contains($0) }
                 if !remaining.isEmpty {
@@ -61,7 +158,9 @@ struct QuickModulesView: View {
                 }
                 VergePanel(active: active)
             case .usage: UsagePanel(active: active)
+#if !XINHU_TABLET
             case .local: FoxModulesView(section: .extensions)
+#endif
             }
             if current.bundleID != nil { launchButton(current) }
         }.frame(width: 352)
@@ -93,7 +192,7 @@ struct QuickModulesView: View {
         Button {
             let requested = selection
             failed = nil
-            FoxModules.open(requested) { failed = requested }
+            requested.openApp { failed = requested }
         } label: {
             HStack(spacing: 6) {
                 Text("打开 \(selection.title)").fontWeight(.medium)

@@ -3,6 +3,7 @@ import SwiftUI
 import ServiceManagement
 import IOKit.pwr_mgt
 
+#if !XINHU_TABLET
 let serviceBase = "http://127.0.0.1:8000/v1"
 let serviceModel = "qwen4-35b-a3b"
 private let home = FileManager.default.homeDirectoryForCurrentUser
@@ -27,6 +28,7 @@ struct Options: Equatable {
         UserDefaults.standard.set(effort, forKey: "splash.effort")
     }
 }
+#endif
 
 struct Readings: Sendable {
     var timestamp = Date.distantPast
@@ -116,13 +118,15 @@ final class Monitor: ObservableObject {
     }
     @Published var destination: PanelDestination?
     @Published var panelOpen = false
-    @Published var engine = EngineSnapshot()
     @Published var data = Readings()
+    @Published var error: String?
+    #if !XINHU_TABLET
+    @Published var engine = EngineSnapshot()
     @Published var selection = Options.saved
     @Published var working: String?
-    @Published var error: String?
     @Published var feedback = ""
     @Published var checked = false
+    #endif
     @Published var login = SMAppService.mainApp.status
     @Published var strip = Strip(rawValue: UserDefaults.standard.object(forKey: "status.variant") as? Int ?? 3) ?? .full {
         didSet {
@@ -142,9 +146,10 @@ final class Monitor: ObservableObject {
     }
     private let meter = Meter()
     private var polling: Task<Void, Never>?
-    private var toast: Task<Void, Never>?
     private var expanded = false
     private var epoch = 0
+    #if !XINHU_TABLET
+    private var toast: Task<Void, Never>?
     private var actual = Options.saved
     private var transition: Task<Void, Never>?
     var dirty: Bool { actual != selection }
@@ -160,6 +165,7 @@ final class Monitor: ObservableObject {
         if engine.released { return .blue }
         return engine.running ? .green : .secondary
     }
+    #endif
 
     func startPolling(expanded: Bool) {
         self.expanded = expanded
@@ -168,7 +174,9 @@ final class Monitor: ObservableObject {
         epoch &+= 1
         let key = epoch
         polling = Task {
+            #if !XINHU_TABLET
             var cycle = 0
+            #endif
             while !Task.isCancelled {
                 let detail = centerFeed != nil
                 let hardware = await meter.read(full: expanded || detail)
@@ -177,6 +185,12 @@ final class Monitor: ObservableObject {
                     guard !Task.isCancelled, key == epoch else { return }
                     centerFeed?(hardware, extra)
                 }
+                #if XINHU_TABLET
+                guard !Task.isCancelled, key == epoch else { return }
+                data = hardware
+                updated?()
+                let interval = detail ? 1 : (expanded || strip != .compact ? 2 : 3)
+                #else
                 let poll = expanded || working != nil || !checked || engine.busy || engine.running || cycle % 3 == 0
                 let snap = poll ? await EngineSnapshot.fetch() : engine
                 cycle &+= 1
@@ -193,12 +207,14 @@ final class Monitor: ObservableObject {
                 checked = true
                 updated?()
                 let interval = detail || working != nil || snap.busy ? 1 : (expanded || strip != .compact ? 2 : 3)
+                #endif
                 do { try await Task.sleep(for: .seconds(interval), tolerance: .milliseconds(150)) }
                 catch { return }
             }
         }
     }
 
+    #if !XINHU_TABLET
     func reset() { selection = actual; error = nil }
 
     func change(start: Bool) {
@@ -283,6 +299,7 @@ final class Monitor: ObservableObject {
         if !NSWorkspace.shared.open(logURL) { NSWorkspace.shared.activateFileViewerSelecting([logURL]) }
     }
     func models() { NSWorkspace.shared.open(home.appendingPathComponent(".local/share/qwen4-splash/models")) }
+    #endif
     @Published private var wakeAssertion: IOPMAssertionID?
     @Published private(set) var wakeError = ""
     var keepingAwake: Bool { wakeAssertion != nil }
@@ -365,7 +382,9 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var last: BarSnapshot?
     func applicationDidFinishLaunching(_ note: Notification) {
         ctl.layout.restoreSelection(in: .standard)
+        #if !XINHU_TABLET
         if UserDefaults.standard.string(forKey: "splash.context") != ctl.selection.context { ctl.selection.persist() }
+        #endif
         if CommandLine.arguments.contains("--register-manager"), [.notRegistered, .notFound].contains(SMAppService.mainApp.status) {
             ctl.toggleLogin()
         }
@@ -384,7 +403,9 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         pop.animates = true
         ctl.updated = { [weak self] in self?.drawStatus() }
         ctl.openCenter = { [weak self] in self?.showCenter() }
+        #if !XINHU_TABLET
         ModeRelay.shared.start()
+        #endif
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(targetDidLaunch(_:)),
             name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         ctl.applyTrayPreferences()
@@ -403,8 +424,10 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     private func drawStatus() {
         guard let b = item.button else { return }
+        #if !XINHU_TABLET
         let e = ctl.engine
         let modules = FoxModules.summary()
+        #endif
         let state = BarSnapshot(ctl)
         if state != last {
             b.image = state.image()
@@ -412,12 +435,21 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let d = ctl.data
         func n(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "—" }
+        #if XINHU_TABLET
+        var summary = """
+        心狐管理 · \(HardwareProfile.padName)  ·  \(HardwareProfile.padMemory)
+        CPU \(n(d.usage.cpuPercent))%   GPU \(n(d.usage.gpuPercent))%   内存 \(n(d.usage.usedGiB)) GiB
+        ↑ \(speedText(d.usage.networkTxBps))   ↓ \(speedText(d.usage.networkRxBps))
+        芯片热点 \(n(d.sensors.pad?.hot)) °C   \(d.sensors.pad?.powerLabel ?? "电池功率") \(n(d.sensors.pad?.batteryPower)) W
+        """
+        #else
         var summary = """
         心狐管理  ·  CPU \(n(d.usage.cpuPercent))%   内存 \(n(d.usage.usedGiB)) GiB
         ↑ \(speedText(d.usage.networkTxBps))   ↓ \(speedText(d.usage.networkRxBps))
         P  PSVR \(n(d.sensors.psvrWatts)) W   G  GPU \(n(d.gpuW)) W
         Qwen4  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules)
         """
+        #endif
         if ctl.keepingAwake { summary += "\n保持唤醒已开启 · 点击面板左上角图标可关闭" }
         if b.toolTip != summary { b.toolTip = summary }
         b.setAccessibilityValue(summary)
@@ -461,6 +493,9 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = row("自定义布局…", #selector(customize))
         let wake = row("保持唤醒", #selector(toggleWake))
         wake.state = ctl.keepingAwake ? .on : .off
+        #if XINHU_TABLET
+        menu.addItem(.separator())
+        #else
         if !ctl.busy && ctl.engine.active == 0 {
             _ = row(ctl.engine.running ? "停止服务" : "启动服务", #selector(toggle))
         }
@@ -468,6 +503,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if ctl.engine.running && !ctl.engine.released && !ctl.busy && ctl.engine.active == 0 {
             _ = row("释放模型内存", #selector(releaseModel))
         }
+        #endif
         let processes = NSMenu()
         for option in ResourceOrder.allCases {
             let action = processes.addItem(withTitle: option.menuLabel, action: #selector(processPage(_:)), keyEquivalent: "")
@@ -478,14 +514,22 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         processItem.submenu = processes
         menu.addItem(processItem)
         menu.addItem(.separator())
+        #if XINHU_TABLET
+        for module in QuickModule.allCases {
+            row(module.menuTitle, #selector(modulePage(_:))).representedObject = module.rawValue
+        }
+        #else
         _ = row("同步快捷面板", #selector(syncPanel))
         _ = row("心狐输入法设置", #selector(inputSettings))
         for module in QuickModule.allCases where module != .sync && module != .input {
             row(module.menuTitle, #selector(modulePage(_:))).representedObject = module.rawValue
         }
+        #endif
         menu.addItem(.separator())
+        #if !XINHU_TABLET
         _ = row("复制连接配置", #selector(copyConfig))
         _ = row("查看服务日志", #selector(logs))
+        #endif
         let list = NSMenu()
         for variant in Strip.allCases {
             let m = list.addItem(withTitle: variant.title, action: #selector(style(_:)), keyEquivalent: "")
@@ -510,11 +554,13 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let change = sender.representedObject as? VergeChange else { return }
         ctl.verge.request(change)
     }
+    #if !XINHU_TABLET
     @objc private func toggle() {
         guard ctl.engine.active == 0 else { show(); return }
         if ctl.engine.running && ctl.dirty { show(); return }
         ctl.change(start: !ctl.engine.running)
     }
+    #endif
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if ctl.verge.pending != nil { NSSound.beep(); return .terminateCancel }
         return desktop.prepareToQuit()
@@ -554,13 +600,17 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ctl.navigate(module)
         show()
     }
+    #if !XINHU_TABLET
     @objc private func syncPanel() { FoxModules.open(.quick) { [weak self] in self?.openModule(.sync) } }
     @objc private func inputSettings() { FoxModules.open(.inputSettings) { [weak self] in self?.openModule(.input) } }
     @objc private func releaseModel() { ctl.releaseMemory() }
     @objc private func logs() { ctl.logs() }
+    #endif
     @objc private func style(_ sender: NSMenuItem) { ctl.strip = Strip(rawValue: sender.tag) ?? .compact }
     @objc private func quit() { NSApp.terminate(nil) }
+    #if !XINHU_TABLET
     @objc private func copyConfig() { ctl.connection() }
+    #endif
     @objc private func show() {
         guard !pop.isShown, let b = item?.button else { return }
         if pop.contentViewController == nil {

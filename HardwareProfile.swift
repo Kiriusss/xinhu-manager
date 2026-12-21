@@ -12,6 +12,11 @@ struct HardwareFact: Identifiable, Sendable, Equatable {
 /// Query only the keys used in the inspector. Never export registry trees, serial
 /// numbers, account names, mount paths, network addresses or Wi-Fi identifiers.
 enum HardwareProfile {
+    static let padName = "OPPO Pad Mini"
+    static let padChip = "Snapdragon 8 Gen 5"
+    // hw.memsize reports the RAM exposed to this OS, not the installed LPDDR capacity.
+    static let padMemory = gib(sysInt("hw.memsize") ?? ProcessInfo.processInfo.physicalMemory)
+
     static func load() async -> [HardwareFact] {
         await Task.detached(priority: .utility) { collect() }.value
     }
@@ -25,17 +30,20 @@ enum HardwareProfile {
 
         let process = ProcessInfo.processInfo
         let os = process.operatingSystemVersion
-        if OPDSample.detected {
-            add("system.device", "系统", "设备", "OPPO Pad Mini · OPD2515")
+        let pad = OPDSample.detected
+        if pad {
+            add("system.device", "系统", "设备", padName)
+            add("system.model", "系统", "机型标识", "OPD2515")
             add("system.driver", "系统", "硬件遥测", OPDSample.read() == nil ? "格式不兼容或暂不可用" : "UniXNU · CoreTelemetry v1")
             add("system.profile", "系统", "温控档位（读取时）", sysInt("kern.opd2515.thermal_profile").flatMap { [0:"均衡",1:"性能",2:"传统"][Int($0)] })
+        } else {
+            add("system.model", "系统", "机型标识", sysString("hw.model"))
         }
-        add("system.model", "系统", "机型标识", sysString("hw.model"))
         add("system.os", "系统", "操作系统", "macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
         add("system.build", "系统", "构建版本", sysString("kern.osversion"))
         add("system.kernel", "系统", "Darwin 内核", sysString("kern.osrelease"))
         add("system.arch", "系统", "架构", sysString("hw.machine"))
-        add("cpu.brand", "处理器", "芯片", sysString("machdep.cpu.brand_string"))
+        add("cpu.brand", "处理器", "芯片", pad ? "Qualcomm " + padChip : sysString("machdep.cpu.brand_string"))
         add("cpu.physical", "处理器", "物理核心", sysInt("hw.physicalcpu").map { "\($0) 核" })
         add("cpu.logical", "处理器", "逻辑核心", sysInt("hw.logicalcpu").map { "\($0) 核" })
         add("cpu.cacheline", "处理器", "缓存行", sysInt("hw.cachelinesize").map { "\($0) B" })
@@ -48,7 +56,7 @@ enum HardwareProfile {
         for index in 0..<min(16, Int(sysInt("hw.nperflevels") ?? 0)) {
             let prefix = "hw.perflevel\(index)."
             let key = "cpu.level.\(index)"
-            let tier = sysString(prefix + "name") ?? "层级 \(index + 1)"
+            let tier = pad && index < 2 ? (index == 0 ? "Prime" : "Perf") : (sysString(prefix + "name") ?? "层级 \(index + 1)")
             add(key, "核心与缓存", tier, sysInt(prefix + "physicalcpu").map { "\($0) 核" })
             if let instruction = sysInt(prefix + "l1icachesize"), let data = sysInt(prefix + "l1dcachesize") {
                 add(key + ".l1", "核心与缓存", tier + " · L1", "指令 \(instruction / 1024) KiB · 数据 \(data / 1024) KiB")
@@ -58,17 +66,24 @@ enum HardwareProfile {
                 add(key + ".l2", "核心与缓存", tier + " · L2", String(format: "%g MiB", Double(l2) / 1_048_576) + sharing)
             }
         }
-        add("memory.total", "内存", "物理内存", gib(process.physicalMemory))
-        add("memory.usable", "内存", "系统可管理总量", sysInt("hw.memsize_usable").map(gib))
+        if pad {
+            add("memory.total", "内存", "macOS 可见总量", padMemory)
+        } else {
+            add("memory.total", "内存", "物理内存", gib(process.physicalMemory))
+            add("memory.usable", "内存", "系统可管理总量", sysInt("hw.memsize_usable").map(gib))
+        }
         add("memory.page", "内存", "内存页大小", sysInt("hw.pagesize").map { "\($0 / 1024) KiB" })
 
+        if pad { add("gpu.device", "图形", "图形处理器", "Qualcomm Adreno 829") }
         if let gpu = MTLCreateSystemDefaultDevice() {
-            add("gpu.device", "图形", "图形处理器", gpu.name)
-            let info = DeviceRegistry.values("IOAccelerator", keys: ["gpu-core-count"])
-            if let cores = info["gpu-core-count"] as? NSNumber, cores.intValue > 0 {
-                add("gpu.cores", "图形", "GPU 核心", "\(cores.intValue) 核")
+            if !pad {
+                add("gpu.device", "图形", "图形处理器", gpu.name)
+                let info = DeviceRegistry.values("IOAccelerator", keys: ["gpu-core-count"])
+                if let cores = info["gpu-core-count"] as? NSNumber, cores.intValue > 0 {
+                    add("gpu.cores", "图形", "GPU 核心", "\(cores.intValue) 核")
+                }
+                add("gpu.memory", "图形", "显存架构", gpu.hasUnifiedMemory ? "统一内存" : "独立显存")
             }
-            add("gpu.memory", "图形", "显存架构", gpu.hasUnifiedMemory ? "统一内存" : "独立显存")
             if gpu.recommendedMaxWorkingSetSize > 0 {
                 add("gpu.workingSet", "图形", "Metal 建议工作集上限", gib(gpu.recommendedMaxWorkingSetSize))
             }
@@ -76,7 +91,7 @@ enum HardwareProfile {
             add("gpu.threads", "图形", "线程组内存上限", "\(gpu.maxThreadgroupMemoryLength / 1024) KiB")
             let families: [(MTLGPUFamily, String)] = [(.apple10, "Apple 10"), (.apple9, "Apple 9"),
                 (.apple8, "Apple 8"), (.apple7, "Apple 7"), (.apple6, "Apple 6")]
-            let family = families.first { gpu.supportsFamily($0.0) }?.1
+            let family = pad ? nil : families.first { gpu.supportsFamily($0.0) }?.1
             let version = gpu.supportsFamily(.metal4) ? "Metal 4" : gpu.supportsFamily(.metal3) ? "Metal 3" : nil
             add("gpu.family", "图形", "支持的特性集", [family, version].compactMap { $0 }.joined(separator: " · "))
             add("gpu.rt", "图形", "Metal 光线追踪", gpu.supportsRaytracing ? "支持" : "不支持")
@@ -114,6 +129,7 @@ enum HardwareProfile {
         for (name, kind) in DeviceRegistry.interfaces().sorted(by: { $0.key < $1.key }) {
             add("interface." + name, "网络", name, kind)
         }
+        guard !pad else { return facts }
         let battery = DeviceRegistry.values("AppleSmartBattery", keys: ["DesignCycleCount9C", "DesignCapacity", "BatteryData"])
         if let capacity = DeviceRegistry.capacity(battery, key: "DesignCapacity") {
             add("battery.design", "电池", "设计容量", "\(capacity) mAh")

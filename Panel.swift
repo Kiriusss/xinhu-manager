@@ -49,10 +49,10 @@ private struct LoadLine: View {
             Text(fmt(value, "%.0f", suffix: "%")).font(.system(size: 19, weight: .semibold, design: .rounded))
                 .frame(width: 53, alignment: .trailing)
             Trace(samples: series, color: name == "CPU" ? FoxStyle.accent : FoxStyle.gold).padding(.horizontal, 3)
-            Text(fmt(watts, "%.1f", suffix: " W")).frame(width: 62, alignment: .trailing)
+            if !OPDSample.detected { Text(fmt(watts, "%.1f", suffix: " W")).frame(width: 62, alignment: .trailing) }
             Text(fmt(temp, "%.0f", suffix: " °C")).frame(width: 47, alignment: .trailing)
         }.font(.system(size: 13, weight: .medium)).monospacedDigit()
-         .accessibilityElement(children: .combine).help("占用率、最近的负载曲线、区间功耗与平均温度")
+         .accessibilityElement(children: .combine).help(OPDSample.detected ? "占用率、最近的负载曲线与平均温度" : "占用率、最近的负载曲线、区间功耗与平均温度")
     }
 }
 
@@ -68,9 +68,17 @@ struct Panel: View {
         self.tray = ctl.tray
     }
     @AppStorage("panel.page") private var page = 0
+    #if XINHU_TABLET
+    @AppStorage(QuickModule.preference) private var module = QuickModule.usage
+    #else
     @AppStorage(QuickModule.preference) private var module = QuickModule.sync
+    #endif
     @AppStorage(QuickLayout.preference) private var layoutRaw = ""
     private var layout: QuickLayout { QuickLayout(raw: layoutRaw) }
+    #if XINHU_TABLET
+    private var r: Readings { ctl.data }
+    private var alertPressure: Bool { (r.usage.memoryPressureLevel ?? 1) >= 2 }
+    #else
     @State private var confirm = false
     @State private var restart = false
     private var e: EngineSnapshot { ctl.engine }
@@ -85,6 +93,7 @@ struct Panel: View {
         if e.active > 0 { return "上下文 \(e.contextUsed?.formatted() ?? "—")  ·  已生成 \(e.outputTokens ?? 0) tokens" }
         return "应用内指定的思考强度优先"
     }
+    #endif
     private func navigate(_ index: Int) {
         ctl.navigate(index)
     }
@@ -98,6 +107,14 @@ struct Panel: View {
             if !ctl.wakeError.isEmpty {
                 Label(ctl.wakeError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
             }
+            #if XINHU_TABLET
+            if let error = ctl.error {
+                HStack {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                    Button("关闭") { ctl.error = nil }.controlSize(.small)
+                }
+            }
+            #endif
             if ctl.destination == .layout {
                 QuickLayoutEditor(raw: $layoutRaw, hideVerge: $ctl.hideVerge, hideUsage: $ctl.hideUsage,
                                   trayMessage: tray.message, needsAccess: tray.needsAccess,
@@ -118,10 +135,16 @@ struct Panel: View {
                     .padding(.top, 5).padding(.bottom, 12)
                 switch visiblePage {
                 case 1: hardwarePage
+                #if XINHU_TABLET
+                case 6, 7:
+                    QuickModulesView(selection: $module, active: ctl.panelOpen, control: ctl.verge,
+                                     pinned: QuickModule.pinned(visiblePage), moreItems: [], shortcuts: shortcuts)
+                #else
                 case 2: modelPage
                 case 3, 4, QuickModule.morePage, 6, 7:
                     QuickModulesView(selection: $module, active: ctl.panelOpen, control: ctl.verge,
                                      pinned: QuickModule.pinned(visiblePage), moreItems: layout.moreItems, shortcuts: shortcuts)
+                #endif
                 default: overview
                 }
                 FoxRule().padding(.top, 12)
@@ -139,10 +162,17 @@ struct Panel: View {
         .padding(.horizontal, 19).padding(.top, 14).padding(.bottom, 17)
         .fixedSize(horizontal: true, vertical: true)
         .onChange(of: layoutRaw) { _, _ in layout.restoreSelection(in: .standard) }
+        #if !XINHU_TABLET
         .alert(restart ? "重启推理服务？" : "停止推理服务？", isPresented: $confirm) {
             Button("取消", role: .cancel) { }
             Button(restart ? "确认重启" : "确认停止", role: .destructive) { ctl.change(start: restart) }
         } message: { Text("当前有请求正在生成，停止服务会中断回复。") }
+        #endif
+    }
+
+    private var deviceTitle: String {
+        if OPDSample.detected { return HardwareProfile.padName + " · " + HardwareProfile.padMemory }
+        return String(format: "%.1f GiB", Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824)
     }
 
     private var header: some View {
@@ -172,13 +202,14 @@ struct Panel: View {
             .padding(.leading, -4)
             .accessibilityIdentifier("keepAwakeLogo").accessibilityLabel("保持唤醒")
             .accessibilityValue(ctl.keepingAwake ? "已开启" : "已关闭")
-            .help(ctl.keepingAwake ? "关闭保持唤醒" : "保持 Mac 唤醒，显示器仍可熄屏")
+            .help(ctl.keepingAwake ? "关闭保持唤醒" : "保持设备唤醒，显示器仍可熄屏")
             VStack(alignment: .leading, spacing: 2) {
                 Text("心狐管理").font(.system(size: 17, weight: .semibold))
-                Text(ctl.keepingAwake ? "M5 Max · 保持唤醒" : "M5 Max  ·  36 GB")
+                Text(ctl.keepingAwake ? deviceTitle + " · 保持唤醒" : deviceTitle)
                     .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            #if !XINHU_TABLET
             Button { navigate(2) } label: {
                 HStack(spacing: 6) {
                     if ctl.working != nil || e.busy { ProgressView().controlSize(.mini) }
@@ -187,6 +218,7 @@ struct Panel: View {
                         .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.78)
                 }.foregroundStyle(.secondary).frame(height:28)
             }.buttonStyle(FoxControl()).help("进入模型页面")
+            #endif
             HStack(spacing: 0) {
                 Button { ctl.destination = .processes(.cpu) } label: {
                     Image(systemName: "waveform.path.ecg").foregroundStyle(.primary).frame(width: 30, height: 28)
@@ -213,7 +245,7 @@ struct Panel: View {
                 LoadLine(name: "CPU", series: r.cpuLine, value: r.usage.cpuPercent, watts: r.cpuW, temp: r.cpuC)
                 LoadLine(name: "GPU", series: r.gpuLine, value: r.usage.gpuPercent, watts: r.gpuW, temp: r.gpuC)
                 HStack(spacing: 11) {
-                    Text("统一内存").fontWeight(.medium)
+                    Text(OPDSample.detected ? "内存" : "统一内存").fontWeight(.medium)
                     GeometryReader { g in
                         let used = r.usage.usedGiB ?? 0, total = max(1, r.usage.totalGiB ?? 1)
                         ZStack(alignment: .leading) {
@@ -222,7 +254,7 @@ struct Panel: View {
                                 .frame(width: g.size.width * min(1, max(used, 0) / total))
                         }
                     }.frame(height: 5)
-                    Text(fmt(r.usage.usedGiB, "%.1f") + " / " + fmt(r.usage.totalGiB, "%.0f", suffix: " GiB"))
+                    Text(fmt(r.usage.usedGiB, "%.1f") + " / " + fmt(r.usage.totalGiB, "%.1f", suffix: " GiB"))
                         .monospacedDigit().foregroundStyle(.secondary)
                 }.font(.system(size: 12)).padding(.top, 4)
                     .help("按 Stats 口径计算，排除可回收内存和外部文件缓存。橙色表示内存压力偏高。")
@@ -243,6 +275,11 @@ struct Panel: View {
                     OPDSample.detected ? (r.sensors.pad?.powerLabel ?? "电池功率") : "PSVR",fmt(OPDSample.detected ? r.sensors.pad?.batteryPower : r.sensors.psvrWatts,"%.1f",suffix:" W"))
                     .help(OPDSample.detected ? "放电取自内核，充电按电池电压和电流估算" : "网速汇总 en 系列物理网卡。PSVR 是独立的 SMC 读数。")
             }
+            #if XINHU_TABLET
+            FoxRule()
+            row("电池",fmt(r.usage.batteryPercent,"%.0f",suffix:"%"),"屏幕刷新率",fmt(r.sensors.pad?.refresh,"%.0f",suffix:" Hz"),
+                "热压力",r.sensors.pad?.pressureName ?? "—")
+            #else
             FoxRule()
             VStack(spacing: 11) {
                 Button { navigate(2) } label: {
@@ -258,6 +295,7 @@ struct Panel: View {
                 if ctl.error != nil || !ctl.feedback.isEmpty || e.active > 0 || e.released || e.conflict { note }
                 actions
             }
+            #endif
         }
     }
 
@@ -288,7 +326,7 @@ struct Panel: View {
                 } else {
                 row("风扇 1",fmt(v.fan0RPM,"%.0f",suffix:" rpm"), "风扇 2",fmt(v.fan1RPM,"%.0f",suffix:" rpm"),"CPU 功耗",fmt(r.cpuW,"%.2f",suffix:" W"))
                 }
-            }.help("温度为本次采样中各 CPU、GPU 温区的最高值。风扇转速为只读数据。")
+            }.help("温度为本次采样中各 CPU、GPU 温区的最高值。")
             FoxRule()
             VStack(spacing: 11) {
                 SectionLine(title: "内存与磁盘", note: pressure)
@@ -302,6 +340,7 @@ struct Panel: View {
         }
     }
 
+    #if !XINHU_TABLET
     private var modelPage: some View {
         VStack(spacing: 13) {
             SectionLine(title: "Qwen4 35B-A3B", note: e.modelNote)
@@ -374,6 +413,7 @@ struct Panel: View {
                 .buttonStyle(GlassAction()).help("查看服务日志").accessibilityLabel("查看服务日志")
         }.controlSize(.large).font(.system(size: 13, weight: .medium))
     }
+    #endif
     private var settingsMenu: some View {
         Menu {
             Button("打开主窗口") { ctl.openCenter?() }
@@ -390,6 +430,7 @@ struct Panel: View {
                 Button(item.menuTitle) { ctl.navigate(item) }
             }
             Divider()
+            #if !XINHU_TABLET
             Text("本地接口 · Splash 1.8.1")
             Button("释放模型内存") { ctl.releaseMemory() }
                 .disabled(!e.running || e.released || ctl.busy || e.active > 0)
@@ -397,6 +438,7 @@ struct Panel: View {
             Button("复制模型   \(serviceModel)") { ctl.copy(serviceModel,"模型 ID 已复制") }
             Button("打开模型文件夹") { ctl.models() }
             Divider()
+            #endif
             if ctl.login == .requiresApproval {
                 Button("在系统设置中允许登录时启动") { ctl.toggleLogin() }
             } else {

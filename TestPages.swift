@@ -177,8 +177,14 @@ struct BurnPage: View {
                 HStack(spacing:16) {
                     InsightNumber(label:"CPU 最高温区",value:live.display("cpuMax"),note:"占用  " + live.display("cpu"))
                     InsightNumber(label:"GPU 最高温区",value:live.display("gpuMax"),note:"占用  " + live.display("gpu"))
+                    if OPDSample.detected {
+                        let pad = live.hardware.sensors.pad
+                        InsightNumber(label:"芯片热点",value:live.display("hot"),note:"热压力 · " + (pad?.pressureName ?? "未知"))
+                        InsightNumber(label:pad?.powerLabel ?? "电池功率",value:live.display(pad?.chargeEstimate == nil ? "batW" : "chargeW"),note:"电池  " + live.display("batT"))
+                    } else {
                     InsightNumber(label:"整机功耗",value:live.display("totalW"),note:"GPU  " + live.display("gpuW"))
                     InsightNumber(label:"风扇 1",value:live.display("fan1"),note:"风扇 2  " + live.display("fan2"))
+                    }
                 }
                 HStack {
                     Picker("曲线",selection:$plot) {
@@ -196,7 +202,7 @@ struct BurnPage: View {
                         Spacer()
                         Text("GPU  "+quantity(record.peaks["gpuMax"],"°C"))
                         Spacer()
-                        Text("整机  "+quantity(record.peaks["totalW"],"W"))
+                        Text(OPDSample.detected ? "热点  "+quantity(record.peaks["hot"],"°C") : "整机  "+quantity(record.peaks["totalW"],"W"))
                     }.font(.callout).monospacedDigit()
                 }
                 Divider()

@@ -2,7 +2,7 @@ name: OPD2515 arm64
 on:
   push:
     branches: [codex/opd2515]
-    paths: ["Vendor/**", "Bridge.h", "OPDProtocol.h", "build.sh", '*.swift', 'tests/opd*.swift', '.github/workflows/opd.yml']
+    paths: ["Vendor/**", "Bridge.h", "OPDProtocol.h", "build.sh", "build-variant.sh", '*.swift', 'tests/opd*.swift', '.github/workflows/opd.yml']
 permissions:
   contents: read
 jobs:
@@ -20,9 +20,10 @@ jobs:
           cp tests/opd.swift "$RUNNER_TEMP/SensorCheck.swift"
           xcrun swiftc -swift-version 6 -import-objc-header OPDProtocol.h OPD.swift "$RUNNER_TEMP/SensorCheck.swift" -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
-          rustup default stable
           # AssetCatalogAgent can crash on macOS 15 with Xcode 26 and a .icon catalog.
-          XINHU_CLASSIC_ICON=1 bash build.sh --build-only
+          xcrun swiftc -swift-version 6 -D XINHU_TABLET QuickLayout.swift tests/quick-layout-smoke.swift -o "$RUNNER_TEMP/layout"
+          "$RUNNER_TEMP/layout"
+          XINHU_TABLET=1 XINHU_CLASSIC_ICON=1 bash build.sh --build-only
           ditto -c -k --keepParent "build-only/心狐管理.app" Xinhu-OPD2515.zip
           shasum -a 256 Xinhu-OPD2515.zip
       - uses: actions/upload-artifact@v4

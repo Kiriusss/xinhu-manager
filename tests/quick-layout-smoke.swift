@@ -4,6 +4,41 @@ import Foundation
 struct QuickLayoutSmoke {
     static func main() throws {
         let initial = QuickLayout(raw: "")
+#if XINHU_TABLET
+        precondition(initial.pages == [0,1,6,7] && initial.controls == ["proxy","tun"])
+        precondition(initial.pages.map(QuickLayout.title) == ["概览","硬件","代理","CC Switch"])
+        precondition(QuickModule.allCases == [.verge, .usage] && initial.moreItems.isEmpty)
+        let suite = "xinhu.layout." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let legacy: [String: Any] = [
+            "pageRows": [7,3,1,5,2,4,0,6].map { ["id": $0, "visible": $0 != 1] as [String: Any] },
+            "controlRows": [["id":"tun","visible":true],["id":"proxy","visible":false]]
+        ]
+        let oldData = try JSONSerialization.data(withJSONObject: legacy)
+        let migrated = QuickLayout(raw: String(decoding: oldData, as: UTF8.self))
+        precondition(migrated.pages == [7,0,6] && migrated.controls == ["tun"])
+        prefs.set(5, forKey:"panel.page")
+        prefs.set("verge", forKey:QuickModule.preference)
+        migrated.restoreSelection(in:prefs)
+        precondition(prefs.integer(forKey:"panel.page") == 6)
+        prefs.set(2, forKey:"panel.page")
+        migrated.restoreSelection(in:prefs)
+        precondition(prefs.integer(forKey:"panel.page") == 7)
+        for mask in 1...15 {
+            var custom = initial
+            for (i,id) in initial.pages.enumerated() where mask & (1 << i) == 0 { custom.editPage(id, .show(false)) }
+            precondition(QuickModule.usage.destination(in: custom) == 7 && QuickModule.verge.destination(in: custom) == 6)
+            precondition(QuickLayout(raw:custom.raw) == custom)
+        }
+        var layout = initial
+        layout.editControl("tun", .up)
+        layout.editPage(7, .up)
+        layout.editPage(7, .up)
+        layout.editPage(7, .up)
+        precondition(layout.pages == [7,0,1,6])
+        print("PASS tablet layout migration, all 15 page combinations and shortcuts")
+#else
         precondition(initial.pages == [0,1,2,6,7,5] && initial.controls == ["proxy", "tun"])
         precondition(initial.pages.map(QuickLayout.title) == ["概览","硬件","模型","代理","CC Switch","更多"])
         precondition(initial.moreItems == [.sync,.input,.local])
@@ -58,6 +93,7 @@ struct QuickLayoutSmoke {
         layout.editPage(1, .show(false))
         layout.editPage(1, .show(true))
         precondition(layout.pages == [7, 0, 1, 2, 6, 5, 3, 4])
+#endif
         for id in 0...7 { layout.editPage(id, .show(false)) }
         precondition(layout.pages == [7] && layout.controls == ["tun", "proxy"])
         let restored = QuickLayout(raw: layout.raw)

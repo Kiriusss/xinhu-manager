@@ -93,7 +93,7 @@ final class VergeControl: ObservableObject {
                 alert.addButton(withTitle: "打开 Clash Verge")
                 NSApp.activate()
                 if alert.runModal() == .alertSecondButtonReturn {
-                    FoxModules.open(.verge) { NSSound.beep() }
+                    QuickModule.verge.openApp { NSSound.beep() }
                 }
             }
         }

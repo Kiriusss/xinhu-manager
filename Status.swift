@@ -2,14 +2,19 @@ import AppKit
 
 enum Strip: Int, CaseIterable {
     // Preserve the saved variant numbers. The old icon slot now shows two load bars.
-    case compact, network, power, full, model
+    case compact, network, power, full
+    #if !XINHU_TABLET
+    case model
+    #endif
     var title: String {
         switch self {
         case .compact: "仅 CPU 与内存条"
         case .network: "上下行网速"
         case .power: OPDSample.detected ? "电池功率与热点温度" : "PSVR 与 GPU 功耗"
         case .full: "网速与功耗"
+        #if !XINHU_TABLET
         case .model: "解码与内存"
+        #endif
         }
     }
     var width: CGFloat { self == .compact ? 16 : (self == .full ? 80 : 42) }
@@ -28,7 +33,9 @@ struct BarSnapshot: Equatable {
     let cpu, ram: Int
     let lines: [String]
     init(_ model: Monitor) {
+        #if !XINHU_TABLET
         let e = model.engine
+        #endif
         let d = model.data
         let u = d.usage
         strip = model.strip
@@ -42,7 +49,9 @@ struct BarSnapshot: Equatable {
         case .network: lines = net
         case .power: lines = watts
         case .full: lines = net + watts
+        #if !XINHU_TABLET
         case .model: lines = ["T " + (e.tps.map { String(format: "%.0f", $0) } ?? "–"), "M " + power(e.engineGiB)]
+        #endif
         }
     }
     // Keep the click target steady while fitting wide readings such as ↑999M.

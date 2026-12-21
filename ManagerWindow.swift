@@ -158,6 +158,9 @@ struct CenterTitle<Controls: View>: View {
 extension Telemetry {
     func fact(_ id:String) -> String? { profile.first { $0.id == id }?.value }
     var machine: String {
+        if OPDSample.detected {
+            return [HardwareProfile.padName, HardwareProfile.padChip, HardwareProfile.padMemory].joined(separator: " · ")
+        }
         let ram = fact("memory.total") ?? "\(ProcessInfo.processInfo.physicalMemory >> 30) GiB"
         return (fact("cpu.brand") ?? "Apple Silicon") + "  ·  " + ram
     }
@@ -219,7 +222,8 @@ struct CenterView: View {
                 if let fox = Self.fox { Image(nsImage:fox).resizable().interpolation(.high).frame(width:37,height:37) }
                 VStack(alignment:.leading,spacing:3) {
                     Text("心狐管理").font(.system(size:17,weight:.semibold))
-                    Text(live.fact("cpu.brand") ?? "Apple Silicon").font(.caption).foregroundStyle(.secondary)
+                    Text(OPDSample.detected ? HardwareProfile.padName : (live.fact("cpu.brand") ?? "Apple Silicon"))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(.leading,9).padding(.bottom,9)
             category("监控", OPDSample.detected ? [.home,.pad,.sensors,.hardware,.processes] : [.home,.sensors,.hardware,.processes])
