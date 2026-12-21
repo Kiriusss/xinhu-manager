@@ -1,0 +1,26 @@
+name: OPD2515 arm64
+on:
+  push:
+    branches: [codex/opd2515]
+    paths: ['*.swift', 'tests/opd*.swift', '.github/workflows/opd.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          xcodebuild -version
+          rustup default stable
+          bash build.sh --build-only
+          ditto -c -k --keepParent "build-only/心狐管理.app" Xinhu-OPD2515.zip
+          shasum -a 256 Xinhu-OPD2515.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xinhu-OPD2515
+          path: Xinhu-OPD2515.zip
+          retention-days: 7
