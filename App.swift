@@ -332,6 +332,17 @@ final class Monitor: ObservableObject {
 enum XinhuMain {
     static let delegate = MenuDelegate()
     static func main() {
+        if CommandLine.arguments.contains("--opd-check") {
+            let sensors = MacSensors().sample(full:true)
+            guard let p = sensors.pad else {
+                print("OPD2515 telemetry unavailable")
+                exit(2)
+            }
+            print("Perf",quantity(p.perf,"MHz"),"Prime",quantity(p.prime,"MHz"),"GPU",quantity(p.gpuBusy,"%"))
+            print("CPU",quantity(sensors.cpuMaxCelsius,"°C"),"GPU",quantity(sensors.gpuMaxCelsius,"°C"),"hot",quantity(p.hot,"°C"),p.pressureName)
+            print("Battery",quantity(p.percent,"%"),quantity(p.watts,"W"),quantity(p.battery,"°C"),"Panel",quantity(p.refresh,"Hz"))
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.delegate = delegate

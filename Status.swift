@@ -7,7 +7,7 @@ enum Strip: Int, CaseIterable {
         switch self {
         case .compact: "仅 CPU 与内存条"
         case .network: "上下行网速"
-        case .power: "PSVR 与 GPU 功耗"
+        case .power: OPDSample.detected ? "电池功率与热点温度" : "PSVR 与 GPU 功耗"
         case .full: "网速与功耗"
         case .model: "解码与内存"
         }
