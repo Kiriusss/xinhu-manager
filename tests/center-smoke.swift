@@ -32,6 +32,34 @@ struct CenterSmoke {
         live.reset()
         precondition(live.history.isEmpty && live.rows.isEmpty && live["cpu"] == nil && live.first == nil)
         print("PASS missing values, duplicate rejection, rolling history, CSV, reset")
+        // Match the companion widget protocol without sending a notification.
+        precondition(PadSection.allCases.map(\.rawValue) == ["overview","touch","keyboard","display","power","update"])
+        precondition(PadSwitch.allCases.map { $0.command(true) } ==
+            ["touch_mode=trackpad","keyboard=1","rotation_lock=1","auto_rotate=1","als_enable=1","charge_limit=1"])
+        precondition(PadSwitch.allCases.map { $0.command(false) } ==
+            ["touch_mode=touch","keyboard=0","rotation_lock=0","auto_rotate=0","als_enable=0","charge_limit=0"])
+        print("PASS control center routes and switch commands")
+        if !CommandLine.arguments.contains("--monitor-only") {
+            try await exerciseLab(store: store)
+        }
+        let ctl = Monitor()
+        ctl.setCenterFeed { data, more in live.ingest(data,more) }
+        for _ in 0..<70 {
+            if live.history.count >= 2 { break }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        precondition(live.history.count >= 2 && live.rows.count > 25)
+        if OPDSample.detected {
+            precondition(live["hot"] != nil && live["pressure"] != nil)
+        }
+        let count = live.history.count
+        ctl.setCenterFeed(nil)
+        try await Task.sleep(for:.milliseconds(1500))
+        precondition(live.history.count == count)
+        print("PASS desktop monitoring starts and stops, sensors",live.rows.count)
+    }
+
+    @MainActor static func exerciseLab(store: UserDefaults) async throws {
         let lab = TestLab(store:store)
         func awaitStop() async throws {
             for _ in 0..<800 {
@@ -50,7 +78,7 @@ struct CenterSmoke {
         lab.duty = 10
         lab.stress(device:"fixture",point:nil)
         precondition(lab.busy)
-        lab.sample(ReadingPoint(time:Date(),values:["cpuMax":86]))
+        lab.sample(ReadingPoint(time:Date(),values:["cpuMax":86,"hot":86,"pressure":0]))
         try await awaitStop()
         precondition(lab.recent.first?.complete == false && lab.recent.first?.status.contains("85") == true)
         precondition(lab.recent.first?.peaks["cpuMax"] == 86)
@@ -77,17 +105,5 @@ struct CenterSmoke {
         lab.clear()
         precondition(TestLab(store:store).recent.isEmpty)
         print("PASS stop on close and isolated history clear")
-        let ctl = Monitor()
-        ctl.setCenterFeed { data, more in live.ingest(data,more) }
-        for _ in 0..<70 {
-            if live.history.count >= 2 { break }
-            try await Task.sleep(for:.milliseconds(100))
-        }
-        precondition(live.history.count >= 2 && live.rows.count > 25)
-        let count = live.history.count
-        ctl.setCenterFeed(nil)
-        try await Task.sleep(for:.milliseconds(1500))
-        precondition(live.history.count == count)
-        print("PASS desktop monitoring starts and stops, sensors",live.rows.count)
     }
 }

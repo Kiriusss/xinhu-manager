@@ -15,9 +15,13 @@ sources=()
 for file in *.swift; do
   if [[ "$file" != App.swift ]]; then sources+=("$file"); fi
 done
-xcrun swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos26.0 \
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+if ! xcrun --find actool >/dev/null 2>&1 && xcrun --sdk macosx26.5 --show-sdk-path >/dev/null 2>&1; then
+  sdk="$(xcrun --sdk macosx26.5 --show-sdk-path)"
+fi
+xcrun swiftc -sdk "$sdk" -swift-version 6 -parse-as-library -target arm64-apple-macos26.0 \
   -import-objc-header Bridge.h build-only/{Hardware,Energy,ProcessMeter}.o build-only/libxinhuinput.a \
   "$temp/BenchCore.o" -lc++ -lsqlite3 -framework Carbon -framework IOKit -framework SwiftUI -framework AppKit \
   -framework ServiceManagement -framework Metal "$temp/TestApp.swift" tests/center-smoke.swift \
   "${sources[@]}" -o "$temp/check"
-TMPDIR="$temp" "$temp/check"
+TMPDIR="$temp" "$temp/check" "$@"
