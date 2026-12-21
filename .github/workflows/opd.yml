@@ -15,7 +15,8 @@ jobs:
           persist-credentials: false
       - run: |
           xcodebuild -version
-          xcrun swiftc -swift-version 6 OPD.swift tests/opd.swift -o "$RUNNER_TEMP/check"
+          cp tests/opd.swift "$RUNNER_TEMP/SensorCheck.swift"
+          xcrun swiftc -swift-version 6 OPD.swift "$RUNNER_TEMP/SensorCheck.swift" -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
           rustup default stable
           bash build.sh --build-only
