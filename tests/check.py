@@ -15,14 +15,15 @@ ASAR = Path("/Applications/DeepSeek Harness.app/Contents/Resources/app.asar")
 CLI = Path("/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules")
 ADAPTER = Path("@deepseek-ai/dsh-llm-pi-ai/lib/index.js")
 NODE = Path("/opt/homebrew/bin/node")
-MODELS = "qwen4-35b-a3b"
+MODELS = {"qat": "qwen4-35b-a3b", "oq4e": "qwen4-35b-a3b", "muse": "muse-glimmer-1.5-30b"}
+LOCAL_ID = re.compile(r"""- id: (["']?)(qwen4-35b-a3b|muse-glimmer-1\.5-30b)\1""")
 PROFILES = ("desktop", "web", "headless")
 
 # Keep only non-sensitive YAML lines for local. In particular do not forward the
 # original URL, apiKeyEnv, any credential field, headers, or any other provider.
 ALLOWED = re.compile(
     r"""(?:models|input|reasoningEfforts|compat):|"""
-    r"""- (?:text|image)|- id: ["']?qwen4-35b-a3b["']?|"""
+    r"""- (?:text|image)|"""
     r"""(?:contextWindow|defaultMaxTokens|maxTokens|streamIdleTimeoutMs): [0-9]+|"""
     r"""(?:api: openai-completions|supportsReasoningEffort: (?:true|false)|"""
     r"""thinkingFormat: openai|maxTokensField: max_(?:completion_)?tokens)|"""
@@ -46,9 +47,11 @@ def safe_profile(profile):
                 continue
             if spaces <= indent:
                 break
-            if text.startswith("- id:") and MODELS not in text:
-                raise ValueError("local profile contains an unexpected model")
-            if ALLOWED.fullmatch(text):
+            if text.startswith("- id:"):
+                if not LOCAL_ID.fullmatch(text):
+                    raise ValueError("local profile contains an unexpected model")
+                rows.append(line[indent:].rstrip())
+            elif ALLOWED.fullmatch(text):
                 rows.append(line[indent:].rstrip())
     if not rows:
         raise ValueError(f"No local provider in {profile}")
@@ -81,8 +84,15 @@ def run():
                         help="window to compare against 32K")
     parser.add_argument("--expect-upgraded", action="store_true",
                         help="also require every profile on disk to match the chosen window")
+    parser.add_argument("--profile", choices=tuple(MODELS),
+                        help="require the matching model ID, or detect it from the local provider")
     args = parser.parse_args()
     profiles = {p: safe_profile(p) for p in PROFILES}
+    ids = {match[2] for text in profiles.values() for line in text.splitlines()
+           if (match := LOCAL_ID.fullmatch(line.strip()))}
+    if len(ids) != 1 or (args.profile and MODELS[args.profile] not in ids):
+        raise ValueError("local DSH profiles have inconsistent or unexpected model IDs")
+    model = ids.pop()
     with tempfile.TemporaryDirectory(prefix=".scratch-", dir=ROOT) as workspace:
         scratch = Path(workspace)
         home = scratch / "home"
@@ -104,7 +114,7 @@ def run():
             (job / "adapter.mjs").write_text(source + "\nexport { resolveProfiles };\n")
             shutil.copyfile(ROOT / "probe.mjs", job / "probe.mjs")
             command = [str(NODE), "--permission", f"--allow-fs-read={job}",
-                       f"--allow-fs-read={CLI}", "probe.mjs", channel, args.context]
+                       f"--allow-fs-read={CLI}", "probe.mjs", channel, args.context, model]
             if args.expect_upgraded:
                 command.append("--expect-upgraded")
             subprocess.run(command, cwd=job, env=env, text=True, input=json.dumps(profiles),

@@ -29,8 +29,6 @@ final class MacSensors {
         let source: String? = switch data.gpuSource {
         case 1: "GPU Energy"
         case 2: "AppleCLPC"
-        case 3: "GPU Energy · AppleCLPC 校验"
-        case 4: "双源读数不一致"
         default: nil
         }
         return SensorValues(

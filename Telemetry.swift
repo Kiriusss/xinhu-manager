@@ -107,7 +107,7 @@ final class Telemetry: ObservableObject {
         add("fan2","散热","风扇 2","rpm",s.fan1RPM)
         add("totalW","功耗","整机 PSTR","W",s.systemWatts)
         add("cpuW","功耗","CPU","W",s.cpuWatts)
-        add("gpuW","功耗","GPU 综合","W",s.gpuWatts)
+        add("gpuW","功耗","GPU 功耗","W",s.gpuWatts)
         add("gpuReport","功耗","GPU Energy","W",s.gpuReportWatts)
         add("gpuClpc","功耗","AppleCLPC","W",s.gpuCLPCWatts)
         add("psvr","功耗","PSVR","W",s.psvrWatts)

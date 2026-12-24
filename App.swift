@@ -4,29 +4,8 @@ import ServiceManagement
 import IOKit.pwr_mgt
 
 let serviceBase = "http://127.0.0.1:8000/v1"
-let serviceModel = "qwen4-35b-a3b"
 private let home = FileManager.default.homeDirectoryForCurrentUser
 private let logURL = home.appendingPathComponent(".local/state/qwen4-splash/server.log")
-
-struct Options: Equatable {
-    static let contexts = ["128K", "256K", "384K", "512K"]
-    static let levels = ["off", "low", "high", "xhigh"]
-    static let names = ["关闭", "低", "高", "极高"]
-    var context: String
-    var effort: String
-    static var saved: Self {
-        let prefs = UserDefaults.standard
-        let old = UserDefaults(suiteName: "local.kirius.qwen-server")
-        let c = prefs.string(forKey: "splash.context") ?? old?.string(forKey: "splash.context") ?? ""
-        let e = prefs.string(forKey: "splash.effort") ?? old?.string(forKey: "splash.effort") ?? ""
-        return Self(context: contexts.contains(c) ? c : "128K",
-                    effort: levels.contains(e) ? e : "off")
-    }
-    func persist() {
-        UserDefaults.standard.set(context, forKey: "splash.context")
-        UserDefaults.standard.set(effort, forKey: "splash.effort")
-    }
-}
 
 struct Readings: Sendable {
     var timestamp = Date.distantPast
@@ -113,7 +92,8 @@ final class Monitor: ObservableObject {
     @Published var panelOpen = false
     @Published var engine = EngineSnapshot()
     @Published var data = Readings()
-    @Published var selection = Options.saved
+    @Published var selection: Options
+    @Published private(set) var switchingTo: ModelProfile?
     @Published var working: String?
     @Published var error: String?
     @Published var feedback = ""
@@ -140,8 +120,18 @@ final class Monitor: ObservableObject {
     private var toast: Task<Void, Never>?
     private var expanded = false
     private var epoch = 0
-    private var actual = Options.saved
+    private var actual: Options
     private var transition: Task<Void, Never>?
+    init() {
+        let choice = Options.saved(for: ModelProfile.selection(in: home) == .muse ? .muse : .qat)
+        selection = choice
+        actual = choice
+    }
+    var modelTitle: String { engine.identity?.title ?? "本地模型" }
+    var serviceModel: String? {
+        guard !busy else { return nil }
+        return engine.modelID ?? engine.profile?.modelID
+    }
     var dirty: Bool { actual != selection }
     var busy: Bool { !checked || working != nil || engine.busy || engine.conflict }
     var title: String {
@@ -177,12 +167,20 @@ final class Monitor: ObservableObject {
                 cycle &+= 1
                 guard !Task.isCancelled, key == epoch else { return }
                 data = hardware
-                if working == nil && snap.running && !snap.busy,
-                   let c = snap.context, let e = snap.effort,
-                   Options.contexts.contains(c), Options.levels.contains(e) {
-                    let next = Options(context: c, effort: e)
-                    if !dirty { selection = next }
-                    actual = next
+                if working == nil && !snap.busy, let profile = snap.identity {
+                    // Follow an external switch without clobbering edits for
+                    // the same model when the next status poll arrives.
+                    if profile != actual.profile {
+                        actual = Options.saved(for: profile)
+                        selection = actual
+                    }
+                    if snap.running, let c = snap.context, let e = snap.effort,
+                       Options.contexts.contains(c), profile.levels.contains(e) {
+                        let next = Options(profile: profile, context: c, effort: e)
+                        if !dirty { selection = next }
+                        if actual != next { next.persist() }
+                        actual = next
+                    }
                 }
                 engine = snap
                 checked = true
@@ -196,29 +194,36 @@ final class Monitor: ObservableObject {
 
     func reset() { selection = actual; error = nil }
 
-    func change(start: Bool) {
+    func change(start: Bool, profile: ModelProfile? = nil) {
         guard !busy, transition == nil else { return }
-        let stopFirst = engine.running
-        let choice = selection
-        guard stopFirst || start else { return }
+        let target = profile ?? selection.profile
+        guard start ? ModelProfile.targets.contains(target) : engine.running else { return }
+        let choice = target == selection.profile ? selection : Options.saved(for: target)
+        let isSwitch = start && target != engine.identity
+        switchingTo = isSwitch ? target : nil
         error = nil
-        working = stopFirst ? "正在停止" : "正在启动"
+        feedback = ""
+        working = !start ? "正在停止" : isSwitch ? "正在切换" : engine.running ? "正在重启" : "正在启动"
         updated?()
         startPolling(expanded: expanded)
         transition = Task {
             defer {
                 working = nil
+                switchingTo = nil
                 transition = nil
                 checked = false
                 startPolling(expanded: expanded)
             }
             do {
-                if stopFirst { try await Self.script("stop-qwen4-splash.sh", []) }
                 if start {
-                    working = "正在启动"
-                    try await Self.script("start-qwen4-splash.sh", [choice.context, choice.effort])
+                    // One controller operation owns preflight, draining, the
+                    // restart, client sync and rollback under its shared lock.
+                    try await Self.script("start-qwen4-splash.sh", choice.arguments)
                     actual = choice
+                    selection = choice
                     choice.persist()
+                } else {
+                    try await Self.script("stop-qwen4-splash.sh", [])
                 }
             } catch { self.error = error.localizedDescription }
         }
@@ -261,7 +266,7 @@ final class Monitor: ObservableObject {
         }
     }
     func releaseMemory() {
-        guard !busy && engine.running && !engine.released && engine.active == 0 else { return }
+        guard !busy && engine.running && !engine.released && engine.active == 0 && engine.waiting == 0 else { return }
         working = "释放中"
         error = nil
         Task {
@@ -271,7 +276,8 @@ final class Monitor: ObservableObject {
             startPolling(expanded: expanded)
         }
     }
-    func connection() {
+    func connection(follow: Bool = false) {
+        guard let serviceModel = follow ? "local-default" : serviceModel else { return }
         copy("OPENAI_BASE_URL=\(serviceBase)\nOPENAI_API_KEY=local\nOPENAI_MODEL=\(serviceModel)", "连接配置已复制")
     }
     func logs() {
@@ -348,7 +354,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var last: BarSnapshot?
     func applicationDidFinishLaunching(_ note: Notification) {
         ctl.layout.restoreSelection(in: .standard)
-        if UserDefaults.standard.string(forKey: "splash.context") != ctl.selection.context { ctl.selection.persist() }
+        if UserDefaults.standard.string(forKey: "splash.context") == nil { Options.saved(for: .qat).persist() }
         if CommandLine.arguments.contains("--register-manager"), [.notRegistered, .notFound].contains(SMAppService.mainApp.status) {
             ctl.toggleLogin()
         }
@@ -399,7 +405,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         心狐管理  ·  CPU \(n(d.usage.cpuPercent))%   内存 \(n(d.usage.usedGiB)) GiB
         ↑ \(speedText(d.usage.networkTxBps))   ↓ \(speedText(d.usage.networkRxBps))
         P  PSVR \(n(d.sensors.psvrWatts)) W   G  GPU \(n(d.gpuW)) W
-        Qwen4  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules)
+        \(ctl.modelTitle)  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules)
         """
         if ctl.keepingAwake { summary += "\n保持唤醒已开启 · 点击面板左上角图标可关闭" }
         if b.toolTip != summary { b.toolTip = summary }
@@ -444,13 +450,22 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = row("自定义布局…", #selector(customize))
         let wake = row("保持唤醒", #selector(toggleWake))
         wake.state = ctl.keepingAwake ? .on : .off
-        if !ctl.busy && ctl.engine.active == 0 {
-            _ = row(ctl.engine.running ? "停止服务" : "启动服务", #selector(toggle))
-        }
         menu.addItem(.separator())
-        if ctl.engine.running && !ctl.engine.released && !ctl.busy && ctl.engine.active == 0 {
+        for model in ModelProfile.targets {
+            let current = ctl.engine.identity == model
+            let label = ctl.engine.running ? (current ? model.title : "切换至 " + model.title) : "启动 " + model.title
+            let entry = row(label, #selector(activateModel(_:)))
+            entry.state = current ? .on : .off
+            entry.representedObject = model.rawValue
+            if ctl.busy || (current && ctl.engine.running) { entry.action = nil }
+        }
+        if ctl.engine.running && !ctl.busy && ctl.engine.active == 0 && ctl.engine.waiting == 0 {
+            _ = row("停止服务", #selector(toggle))
+        }
+        if ctl.engine.running && !ctl.engine.released && !ctl.busy && ctl.engine.active == 0 && ctl.engine.waiting == 0 {
             _ = row("释放模型内存", #selector(releaseModel))
         }
+        menu.addItem(.separator())
         let processes = NSMenu()
         for option in ResourceOrder.allCases {
             let action = processes.addItem(withTitle: option.menuLabel, action: #selector(processPage(_:)), keyEquivalent: "")
@@ -467,7 +482,8 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             row(module.menuTitle, #selector(modulePage(_:))).representedObject = module.rawValue
         }
         menu.addItem(.separator())
-        _ = row("复制连接配置", #selector(copyConfig))
+        let copy = row("复制连接配置", #selector(copyConfig))
+        if ctl.serviceModel == nil { copy.action = nil }
         _ = row("查看服务日志", #selector(logs))
         let list = NSMenu()
         for variant in Strip.allCases {
@@ -493,10 +509,14 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let change = sender.representedObject as? VergeChange else { return }
         ctl.verge.request(change)
     }
+    @objc private func activateModel(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let profile = ModelProfile(rawValue: name),
+              !ctl.engine.running || ctl.engine.identity != profile else { return }
+        ctl.change(start: true, profile: profile)
+    }
     @objc private func toggle() {
-        guard ctl.engine.active == 0 else { show(); return }
-        if ctl.engine.running && ctl.dirty { show(); return }
-        ctl.change(start: !ctl.engine.running)
+        guard ctl.engine.active == 0 && ctl.engine.waiting == 0 && !ctl.dirty else { show(); return }
+        ctl.change(start: false)
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if ctl.verge.pending != nil { NSSound.beep(); return .terminateCancel }

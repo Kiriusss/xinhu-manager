@@ -6,7 +6,7 @@
 
 <p align="center">用独立窗口监控 Mac、测试性能、分析空间，在菜单栏管理本地推理服务和心狐应用。</p>
 
-<p align="center"><strong>v4.5.2</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust</p>
+<p align="center"><strong>v4.6.0</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust</p>
 
 **这里是个人版。** [通用公开预览版](https://github.com/Kiriusss/xinhu-manager/tree/public) 可直接用于系统监控、性能测试与空间分析，各项应用集成均按需开启。两条分支单独编号，安装包和偏好互相独立。
 
@@ -26,7 +26,7 @@
 | 空间清理 | 按目录只读分析大文件，按应用统计缓存，单独核对可移入废纸篓的旧文件 |
 | 小功能 | 自动修复 Codex 反复重连，检测 WebSocket 握手和 HTTPS 访问 |
 
-窗口打开时附加监控按约一秒的间隔运行。短期曲线保存在内存，最多保留 15 分钟与 1,000 组样本。传感器页可导出筛选后的统计或全部留存样本。CSV 速率单位为字节每秒，缺失读数留空。温区与逻辑核心分别展示。部分机型无法读取的功耗会留空，可结合 GPU Energy 和 AppleCLPC 两个来源判断。电池健康度是容量比估算值。
+窗口打开时附加监控按约一秒的间隔运行。短期曲线保存在内存，最多保留 15 分钟与 1,000 组样本。传感器页可导出筛选后的统计或全部留存样本。CSV 速率单位为字节每秒，缺失读数留空。温区与逻辑核心分别展示。GPU 功耗优先取 AppleCLPC，读数无效时改用 GPU Energy。两路均无有效读数时留空。电池健康度是容量比估算值。
 
 ### Codex 重连修复
 
@@ -69,13 +69,13 @@ CPU 单核和多核执行 ARM NEON FP32 乘加，Metal GPU 执行 FP32 计算，
 
 ## 从菜单栏使用
 
-单击菜单栏的资源读数打开面板，右键可直接进入进程管理、同步、输入法设置、Clash Verge 管理和 CC Switch 用量，也可启停模型服务和切换保持唤醒。面板跟随系统明暗模式。菜单栏左侧两条竖条依次是 CPU 和内存占用，可单独显示，也可搭配上下行网速、功耗、网速与功耗或解码与内存。将鼠标停在读数上可以查看详细单位和模块状态。
+单击菜单栏的资源读数打开面板，右键可直接进入进程管理、同步、输入法设置、Clash Verge 管理和 CC Switch 用量，也可切换本地模型、启停推理服务和切换保持唤醒。面板跟随系统明暗模式。菜单栏左侧两条竖条依次是 CPU 和内存占用，可单独显示，也可搭配上下行网速、功耗、网速与功耗或解码与内存。将鼠标停在读数上可以查看详细单位和模块状态。
 
 | 面板 | 常用操作 |
 | --- | --- |
 | 概览 | 查看 CPU、GPU、统一内存、网络与功耗，按需启停模型 |
 | 硬件 | 查看负载曲线、温度、功耗与传感器读数 |
-| 模型 | 选择上下文和默认思考强度，查看预填与解码速度、缓存命中率、首词延迟及草稿接受率 |
+| 模型 | 切换 Qwen4 和 Muse，分别设置上下文和默认思考强度，查看预填与解码速度、缓存命中率、首词延迟及草稿接受率 |
 | 代理 | 查看 Clash Verge 实时流量、模式和端口，打开原应用 |
 | CC Switch | 查看用量汇总、趋势和最近五条请求，打开原应用 |
 | 更多 | 在同步、输入法和本地扩展之间切换 |
@@ -145,26 +145,37 @@ codesign --verify --deep --strict "build-only/心狐管理.app"
 
 ## 可选的本地模型服务
 
-硬件监控可独立运行。模型控制脚本面向已部署的 Qwen4 35B-A3B 与 DFlash2 环境，仅监听本机 `127.0.0.1:8000`。仓库不含模型权重、推理运行时、客户端凭据或运行数据。
+硬件监控可独立运行。要切换模型，可在菜单栏右键选择目标，或在「模型」页点上方的模型名称。两套权重保存在磁盘，正式服务只加载一个模型，监听本机 `127.0.0.1:8000`。仓库不含权重、推理运行时、客户端凭据或运行数据。
+
+| 模型 | 配置名 | 运行时 | 对外模型 ID |
+| --- | --- | --- | --- |
+| Qwen4 35B-A3B Uncensored QAT 5.2-bit + Inco DFlash2 | `qat` | Splash 1.8.1 | `qwen4-35b-a3b` |
+| Muse Glimmer 1.5 30B Uncensored Q4_K_M + Meta DFlash2 | `muse` | Splash 1.9.1 | `muse-glimmer-1.5-30b` |
+
+「更多选项 → 复制跟随切换的连接配置」提供 `http://127.0.0.1:8000/v1` 和 `local-default`。两个服务均接受此别名，响应返回当前模型 ID。要求请求和响应使用相同 ID 的客户端，请使用「复制连接配置」获取当前型号的专用 ID。已有会话若锁定旧模型，需要在客户端重新选择或新开会话。
+
+启动后按模型分别记住 **128K、256K、384K、512K** 上下文和默认思考强度。Muse 默认 128K 和低思考，可选低、中、高、极高。Qwen 保留以往的设置。请求可以覆盖思考档位。输入、思考和回答共享窗口，可用长度还受内存和客户端限制。
+
+切换前，控制器检查权重、启动参数和已安装的客户端适配器。若有请求正在传输、排队或计算，等待最多 90 秒，超时保留原服务。旧进程退出后才会加载目标模型，冷启动和预热期间端口会暂时不可用。控制器检查就绪状态、模型名、上下文、服务 PID 和端口。启动或同步失败时会尝试恢复原来运行的模型及参数。「释放模型内存」仅让当前服务待命，再次请求会重新加载。
 
 | 组件 | 默认位置 |
 | --- | --- |
-| 启停脚本与 Python 控制程序 | 仓库 `scripts/` 下的文件按同名放入 `~/scripts/` |
-| Splash 1.8.1 | `~/.local/opt/splash-1.8.1-arm64-macos26/` |
-| 主模型与草稿模型 | `~/.local/share/qwen4-splash/models/` |
-| 服务状态与日志 | `~/.local/state/qwen4-splash/` |
+| 启停脚本与 Python 控制程序 | 将仓库 `scripts/` 下的文件按同名放入 `~/scripts/` |
+| 两版独立运行时 | `~/.local/opt/splash-1.8.1-arm64-macos26/` 和 `~/.local/opt/splash-1.9.1-arm64-macos26/` |
+| 模型文件 | `~/.local/share/qwen4-splash/models/` |
+| 配置 | `~/.local/share/qwen4-splash/config/` |
+| 服务日志 | `~/.local/state/qwen4-splash/server.log` |
 
-模型页沿用状态轮询，优先从 `/status` 的 `instance.model` 识别实际加载的 QAT 5.2-bit 或 oQ4e。启动期间或状态暂不可用时，只采用与存活进程匹配的本机 8000 端口启动记录。服务停止后读取 `~/.local/share/qwen4-splash/config/active-profile`，`qat` 和 `oq4e` 分别表示下次启动的版本。缺少选择文件时沿用控制脚本的 `oq4e` 默认值。无法可靠识别时显示「模型版本待确认」。两个版本共用对外 ID `qwen4-35b-a3b`。
+Muse 使用 [AtomicChat 的主模型和 F16 视觉投影](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)，放在 `Muse-Glimmer-1.5-30B-Uncensored-GGUF/`。主模型已带编辑，无需重复加载 LoRA。`config/muse-draft` 为 `int4`（缺省）或 `bf16`，分别使用 Meta 的 `Muse-Glimmer-1.5-30B-INT4-assistant/` 或 `Muse-Glimmer-1.5-30B-assistant/`。两者均用 safetensors 草稿。验证服务使用 8001，不改正式选择或客户端，与正式服务互斥。
 
-窗口有 **128K、256K、384K、512K** 四档，默认为 128K。可按请求覆盖默认思考强度。输入、思考、输出共享窗口，实际可用长度还受内存和客户端设置影响。
+模型页用 `/status` 的 `instance.model` 确认实际型号。停止后读取 `config/active-profile`，缺失时默认 `qat`。旧版 `oq4e` 仍可识别，未列入切换选项。若无法确定版本，面板会提示「模型版本待确认」。
 
-`scripts/qwen4-client-context.py` 是针对现有本机 DSH、CC Switch 和 Claude Code 配置的可选适配器。部署该脚本后，服务启动成功会尝试同步窗口。它要求三个 DSH 配置、本机提供者模板与 CC Switch 数据库均已存在。先运行以下命令进行只读检查。
+可选适配器 `scripts/qwen4-client-context.py` 将 DSH 的三份本机配置、CC Switch 的本机条目及 Claude Code 的本机设置同步到新模型和窗口。它只处理指定的本机提供者。若没有上述配置，可只部署两个 Shell 启停脚本和 `qwen4-splash-control.py`。旧设置备份在 `~/.local/share/xinhu-manager/context-backups/`。以下命令只预检，不切换服务。
 
 ```sh
-/usr/bin/python3 -I -B scripts/qwen4-client-context.py 128K --check
+/usr/bin/python3 -IB scripts/qwen4-splash-control.py check 128K low muse
+/usr/bin/python3 -IB scripts/qwen4-client-context.py 128K --profile muse --check
 ```
-
-没有这套客户端配置时，可只部署两个 Shell 启停脚本和 `qwen4-splash-control.py`。适配器只处理指定回环地址上的本机模型。旧数值备份保存在 `~/.local/share/xinhu-manager/context-backups/`。
 
 ## 测试
 
@@ -180,6 +191,7 @@ cargo test --manifest-path input-config/Cargo.toml --locked
 ./tests/test-cleaner.sh
 ./tests/test-large-files.sh
 ./tests/test-model-profile.sh
+/usr/bin/python3 -IB tests/test-model-switch.py
 /usr/bin/python3 -B tests/test-sync.py
 ```
 

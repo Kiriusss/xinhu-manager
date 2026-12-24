@@ -15,7 +15,8 @@ const {estimateContextTokens} = await import("./node_modules/@earendil-works/pi-
 const yaml = createRequire(import.meta.url)("/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/yaml");
 const {version} = JSON.parse(fs.readFileSync("./node_modules/@deepseek-ai/dsh-llm-pi-ai/package.json"));
 const raw = JSON.parse(fs.readFileSync(0, "utf8"));
-const id = "qwen4-35b-a3b";
+const id = process.argv[4];
+assert.ok(["qwen4-35b-a3b","muse-glimmer-1.5-30b"].includes(id));
 const context = {
     messages: [
         {role:"user", content:"z".repeat(87490), timestamp:1},
@@ -42,6 +43,7 @@ async function test(profile, scenario, local) {
         ...(reserved === undefined ? {} : {maxTokens:reserved}),
         onPayload(params) {
             assert.equal(payload,null);
+            assert.equal(params.model,id);
             const keys = ["max_tokens","max_completion_tokens"].filter(k => Number.isInteger(params[k]));
             assert.equal(keys.length,1);
             payload = {field:keys[0],limit:params[keys[0]]};

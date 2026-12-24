@@ -16,13 +16,23 @@ private func readMetadata(_ url: URL, limit: Int) throws -> Data {
     return Data(bytes.prefix(count))
 }
 
-enum QwenProfile: String, Sendable {
-    case qat, oq4e
+enum ModelProfile: String, Sendable {
+    case qat, oq4e, muse
+
+    // oQ4e may still be present in older launch records. Its weights are no
+    // longer installed, so it isn't a target for the model switcher.
+    static let targets: [Self] = [.qat, .muse]
+    var title: String { self == .muse ? "Muse Glimmer 1.5 30B" : "Qwen4 35B-A3B" }
+    var modelID: String { self == .muse ? "muse-glimmer-1.5-30b" : "qwen4-35b-a3b" }
+    var splashVersion: String { self == .muse ? "1.9.1" : "1.8.1" }
+    var levels: [String] { self == .muse ? ["low", "medium", "high", "xhigh"] : ["off", "low", "high", "xhigh"] }
+    var names: [String] { self == .muse ? ["低", "中", "高", "极高"] : ["关闭", "低", "高", "极高"] }
 
     var note: String {
         switch self {
         case .qat: "Uncensored  ·  QAT 5.2-bit  ·  DFlash2"
         case .oq4e: "Uncensored  ·  oQ4e  ·  DFlash2"
+        case .muse: "破甲版  ·  Q4_K_M  ·  DFlash2"
         }
     }
 
@@ -33,7 +43,10 @@ enum QwenProfile: String, Sendable {
              "Qwen4-35B-A3B-QAT-5.2bit-Uncensored-MLX": self = .qat
         case "exa-quants/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
              "Qwen4-35B-A3B-Uncensored-oQ4e-mtp": self = .oq4e
-        default: return nil
+        default:
+            let name = "atomicchat/muse-glimmer-1.5-30b-uncensored-gguf"
+            guard [name, name + ":q4_k_m"].contains(loadedModel.lowercased()) else { return nil }
+            self = .muse
         }
     }
 
@@ -44,12 +57,37 @@ enum QwenProfile: String, Sendable {
             guard let key = String(data: data, encoding: .utf8) else { return nil }
             return Self(rawValue: key.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch let error as POSIXError where error.code == .ENOENT {
-            return .oq4e
+            return .qat
         } catch { return nil }
     }
 }
 
-/// A read-only snapshot of the local Qwen4 instance. Throughput, draft acceptance
+struct Options: Equatable, Sendable {
+    static let contexts = ["128K", "256K", "384K", "512K"]
+    let profile: ModelProfile
+    var context: String
+    var effort: String
+    var arguments: [String] { [context, effort, profile.rawValue] }
+
+    // Preserve the original Qwen defaults and keep Muse's settings separate.
+    static func saved(for profile: ModelProfile, in prefs: UserDefaults = .standard) -> Self {
+        let prefix = profile == .muse ? "splash.muse." : "splash."
+        let old = profile == .muse || prefs !== UserDefaults.standard ? nil : UserDefaults(suiteName: "local.kirius.qwen-server")
+        func read(_ key: String, _ choices: [String]) -> String {
+            let value = prefs.string(forKey: prefix + key) ?? old?.string(forKey: prefix + key) ?? ""
+            return choices.contains(value) ? value : choices[0]
+        }
+        return Self(profile: profile, context: read("context", contexts), effort: read("effort", profile.levels))
+    }
+
+    func persist(in prefs: UserDefaults = .standard) {
+        let prefix = profile == .muse ? "splash.muse." : "splash."
+        prefs.set(context, forKey: prefix + "context")
+        prefs.set(effort, forKey: prefix + "effort")
+    }
+}
+
+/// A read-only snapshot of the local Splash instance. Throughput, draft acceptance
 /// and TTFT come from engine-level metrics; context usage is per active request.
 struct EngineSnapshot: Sendable {
     var running = false
@@ -69,9 +107,12 @@ struct EngineSnapshot: Sendable {
     var busy = false
     var conflict = false
 
-    var profile: QwenProfile?
+    var profile: ModelProfile?
     var modelNote: String { profile?.note ?? "模型版本待确认" }
     var modelID: String?
+    var identity: ModelProfile? {
+        profile ?? ModelProfile.targets.first(where: { $0.modelID == modelID })
+    }
     var promptProcessed: Int?
     var totalPromptTokens: Int?
     var totalOutputTokens: Int?
@@ -122,7 +163,7 @@ struct EngineSnapshot: Sendable {
     /// service still answers both routes, without restoring the model.
     static func releaseWeights() async throws {
         let snapshot = await fetch()
-        guard snapshot.running && !snapshot.busy && snapshot.active == 0 else {
+        guard snapshot.running && !snapshot.busy && snapshot.active == 0 && snapshot.waiting == 0 else {
             throw URLError(.resourceUnavailable)
         }
         var request = URLRequest(url: URL(string:"http://127.0.0.1:8000/v1/memory/release")!)
@@ -163,7 +204,7 @@ struct EngineSnapshot: Sendable {
 
         // The launcher writes both records and keeps the same PID across exec.
         // The lock file survives shutdown, so never use its name alone.
-        func launchProfile(in runtime: URL, reportedPID: Int32?) -> QwenProfile? {
+        func launchProfile(in runtime: URL, reportedPID: Int32?) -> ModelProfile? {
             struct Owner: Decodable {
                 let pid: Int32
                 let host, model: String
@@ -174,7 +215,7 @@ struct EngineSnapshot: Sendable {
                   let bytes = try? readMetadata(runtime.appendingPathComponent("serve-8000.lock"), limit: 2048),
                   let owner = try? JSONDecoder().decode(Owner.self, from: bytes),
                   owner.pid == pid, owner.port == 8000, owner.host == "127.0.0.1" else { return nil }
-            return QwenProfile(loadedModel: owner.model)
+            return ModelProfile(loadedModel: owner.model)
         }
 
         var progress: String? {
@@ -205,15 +246,20 @@ struct EngineSnapshot: Sendable {
         guard !snapshot.conflict else { return snapshot }
 
         if !snapshot.running && !snapshot.busy {
-            snapshot.profile = QwenProfile.selection(in: home)
+            snapshot.profile = ModelProfile.selection(in: home)
         } else {
             // Splash reports the loaded identity in /status even when both
             // profiles advertise the same public alias in /v1/models.
             let instance = body?["instance"] as? Object
             if let loaded = instance?["model"] {
-                snapshot.profile = (loaded as? String).flatMap(QwenProfile.init(loadedModel:))
+                snapshot.profile = (loaded as? String).flatMap(ModelProfile.init(loadedModel:))
             } else {
                 snapshot.profile = record?.launchProfile(in: runtime, reportedPID: instance?["pid"] as? Int32)
+            }
+            // The two requests can straddle a model switch. Don't copy an
+            // inconsistent ID or send commands until the next coherent poll.
+            if let profile = snapshot.profile, let id = snapshot.modelID, profile.modelID != id {
+                return Self(state: "正在刷新", busy: true)
             }
         }
         return snapshot
@@ -229,13 +275,16 @@ struct EngineSnapshot: Sendable {
             // A slow API is not evidence that a second server may be started.
             return Self(running: record?.phase == "ready", state: "正在重试", busy: true)
         }
-        guard let list = json(data)?["data"] as? [Object],
-              let model = list.first(where: { item in
-                  item["owned_by"] as? String == "splash" && item["id"] as? String == "qwen4-35b-a3b"
-              }) else { return other }
+        // /v1/models also lists the checkpoint name alongside its served ID.
+        guard let list = json(data)?["data"] as? [Object] else { return other }
+        let known = list.filter { item in
+            item["owned_by"] as? String == "splash" &&
+                ModelProfile.targets.contains { $0.modelID == item["id"] as? String }
+        }
+        guard known.count == 1, let model = known.first, let id = model["id"] as? String else { return other }
 
         var snapshot = Self(running: true, state: "运行中")
-        snapshot.modelID = model["id"] as? String
+        snapshot.modelID = id
         if body == nil { snapshot.state = "统计暂不可用" }
         let body = body ?? [:]
 
@@ -249,9 +298,11 @@ struct EngineSnapshot: Sendable {
         let defaultEffort = reasoning?["thinks"] as? Bool == false ? "off" : reasoning?["default"] as? String
         switch body["reasoning_effort"] as? String ?? defaultEffort {
         case "low", "minimal": snapshot.effort = "low"
-        case "high", "medium": snapshot.effort = "high"
+        case "medium": snapshot.effort = id == ModelProfile.muse.modelID ? "medium" : "high"
+        case "high": snapshot.effort = "high"
         case "xhigh", "max": snapshot.effort = "xhigh"
-        default: snapshot.effort = "off"
+        case "off", "none": snapshot.effort = "off"
+        default: snapshot.effort = nil
         }
 
         let transport = body["transport"] as? Object

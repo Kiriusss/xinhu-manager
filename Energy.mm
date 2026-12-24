@@ -272,21 +272,13 @@ public:
         out.cpuWatts = watts(now.cpu, last.cpu);
         const double gpu = out.gpuReportWatts = watts(now.gpu, last.gpu);
         const double clpc = out.gpuCLPCWatts = watts(now.gpuCLPC, last.gpuCLPC);
-        if (std::isfinite(gpu) && std::isfinite(clpc)) {
-            // Allow small timing differences between driver snapshots. Withhold
-            // the headline value if two live counters materially disagree.
-            if (std::abs(gpu - clpc) > std::max(1.0, 0.25 * std::max(gpu, clpc))) {
-                out.gpuSource = 4;
-                return;
-            }
-            out.gpuWatts = gpu;
-            out.gpuSource = 3;
+        // GPU Energy can batch updates across samples on macOS 27.
+        if (std::isfinite(clpc)) {
+            out.gpuWatts = clpc;
+            out.gpuSource = 2;
         } else if (std::isfinite(gpu)) {
             out.gpuWatts = gpu;
             out.gpuSource = 1;
-        } else if (std::isfinite(clpc)) {
-            out.gpuWatts = clpc;
-            out.gpuSource = 2;
         }
     }
 };

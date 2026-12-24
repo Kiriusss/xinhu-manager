@@ -72,7 +72,6 @@ struct Panel: View {
     @AppStorage(QuickLayout.preference) private var layoutRaw = ""
     private var layout: QuickLayout { QuickLayout(raw: layoutRaw) }
     @State private var confirm = false
-    @State private var restart = false
     private var e: EngineSnapshot { ctl.engine }
     private var r: Readings { ctl.data }
     private var alertPressure: Bool { e.pressure == "warning" || e.pressure == "critical" || (r.usage.memoryPressureLevel ?? 1) >= 2 }
@@ -80,6 +79,9 @@ struct Panel: View {
         if let error = ctl.error { return error }
         if !ctl.feedback.isEmpty { return ctl.feedback }
         if e.conflict { return "端口 8000 已被其他进程占用" }
+        if let target = ctl.switchingTo {
+            return e.active + e.waiting > 0 ? "等待请求结束后切换至 \(target.title)" : "正在切换至 \(target.title)"
+        }
         if e.running && ctl.dirty { return "重启后应用新的上下文和默认思考强度" }
         if e.released { return "收到新请求时自动载入模型" }
         if e.active > 0 { return "上下文 \(e.contextUsed?.formatted() ?? "—")  ·  已生成 \(e.outputTokens ?? 0) tokens" }
@@ -139,10 +141,10 @@ struct Panel: View {
         .padding(.horizontal, 19).padding(.top, 14).padding(.bottom, 17)
         .fixedSize(horizontal: true, vertical: true)
         .onChange(of: layoutRaw) { _, _ in layout.restoreSelection(in: .standard) }
-        .alert(restart ? "重启推理服务？" : "停止推理服务？", isPresented: $confirm) {
+        .alert("停止推理服务？", isPresented: $confirm) {
             Button("取消", role: .cancel) { }
-            Button(restart ? "确认重启" : "确认停止", role: .destructive) { ctl.change(start: restart) }
-        } message: { Text("当前有请求正在生成，停止服务会中断回复。") }
+            Button("确认停止", role: .destructive) { ctl.change(start: false) }
+        } message: { Text("当前有请求正在生成或排队，停止服务会中断回复。") }
     }
 
     private var header: some View {
@@ -247,7 +249,7 @@ struct Panel: View {
             VStack(spacing: 11) {
                 Button { navigate(2) } label: {
                     HStack(spacing: 5) {
-                        SectionLine(title: "Qwen4 35B-A3B", note: "\(e.context ?? ctl.selection.context)  ·  DFlash2")
+                        SectionLine(title: ctl.modelTitle, note: "\(e.context ?? ctl.selection.context)  ·  DFlash2")
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     }
                 }.buttonStyle(FoxControl()).accessibilityLabel("模型控制")
@@ -271,7 +273,7 @@ struct Panel: View {
                 SectionLine(title: "GPU 功耗", note: v.gpuPowerSource ?? "等待有效采样")
                 row("GPU Energy", fmt(v.gpuReportWatts,"%.2f",suffix:" W"), "AppleCLPC", fmt(v.gpuCLPCWatts,"%.2f",suffix:" W"),
                     "整机 PSTR",fmt(v.systemWatts,"%.1f",suffix:" W"))
-            }.help("当两路功耗差值同时超过 1 W 和较大读数的 25% 时，概览隐藏 GPU 主读数。整机功耗由 SMC 独立采集。")
+            }.help("GPU 功耗优先取 AppleCLPC，读数无效时改用 GPU Energy。整机功耗由 SMC 独立采集。")
             FoxRule()
             VStack(spacing: 11) {
                 SectionLine(title: "散热与电池", note: mode + "  ·  " + fmt(u.batteryPercent,"%.0f",suffix:"%"))
@@ -293,7 +295,28 @@ struct Panel: View {
 
     private var modelPage: some View {
         VStack(spacing: 13) {
-            SectionLine(title: "Qwen4 35B-A3B", note: e.modelNote)
+            HStack(spacing: 8) {
+                ForEach(ModelProfile.targets, id: \.self) { model in
+                    let selected = e.identity == model
+                    let action = e.running ? "切换至 " : "启动 "
+                    Button {
+                        if !selected || !e.running { ctl.change(start: true, profile: model) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: selected ? "checkmark.circle.fill" : e.running ? "arrow.left.arrow.right" : "play.fill")
+                            Text(model.title).lineLimit(1).minimumScaleFactor(0.82)
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(selected ? FoxStyle.accent : Color.primary)
+                        .frame(maxWidth: .infinity, minHeight: 29)
+                        .background(selected ? FoxStyle.accent.opacity(0.10) : FoxStyle.hairline.opacity(0.5), in: Capsule())
+                    }
+                    .buttonStyle(FoxControl())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .help(selected && e.running ? "当前模型" : action + model.title + "，有请求时等待处理结束")
+                }
+            }.disabled(ctl.busy)
+            SectionLine(title: e.running ? "当前模型" : "下次启动", note: e.modelNote)
             if e.running || e.busy {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(fmt(e.tps, "%.1f")).font(.system(size: 27, weight: .semibold, design: .rounded)).monospacedDigit()
@@ -315,7 +338,7 @@ struct Panel: View {
             VStack(spacing: 12) {
                 option("上下文", choices: Options.contexts, value: $ctl.selection.context)
                     .help("启动后同步本机 DSH 和 Claude Code。输入、思考和回答共享窗口。长对话会增加内存占用。")
-                option("默认思考", choices: Options.names, value: $ctl.selection.effort, keys: Options.levels)
+                option("默认思考", choices: ctl.selection.profile.names, value: $ctl.selection.effort, keys: ctl.selection.profile.levels)
             }.disabled(ctl.working != nil || e.busy)
             note
             actions
@@ -341,7 +364,7 @@ struct Panel: View {
         }
     }
     private func perform(start: Bool) {
-        if e.active > 0 { restart = start; confirm = true } else { ctl.change(start: start) }
+        if !start && e.active + e.waiting > 0 { confirm = true } else { ctl.change(start: start) }
     }
     private var actions: some View {
         HStack(spacing: 9) {
@@ -349,7 +372,7 @@ struct Panel: View {
                 Button { perform(start: true) } label: {
                     Label(e.running ? "应用并重启" : "启动服务", systemImage: e.running ? "arrow.clockwise" : "play.fill")
                         .frame(maxWidth: .infinity)
-                }.buttonStyle(GlassAction()).disabled(ctl.busy)
+                }.buttonStyle(GlassAction()).disabled(ctl.busy || !ModelProfile.targets.contains(ctl.selection.profile))
             }
             if e.running {
                 Button { perform(start: false) } label: {
@@ -358,7 +381,7 @@ struct Panel: View {
                 }.buttonStyle(GlassAction()).disabled(ctl.busy).help("停止服务").accessibilityLabel("停止服务")
             }
             Button { ctl.connection() } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(GlassAction()).help("复制连接配置").accessibilityLabel("复制连接配置")
+                .buttonStyle(GlassAction()).disabled(ctl.serviceModel == nil).help("复制连接配置").accessibilityLabel("复制连接配置")
             Button { ctl.logs() } label: { Image(systemName: "doc.text.magnifyingglass") }
                 .buttonStyle(GlassAction()).help("查看服务日志").accessibilityLabel("查看服务日志")
         }.controlSize(.large).font(.system(size: 13, weight: .medium))
@@ -379,11 +402,15 @@ struct Panel: View {
                 Button(item.menuTitle) { ctl.navigate(item) }
             }
             Divider()
-            Text("本地接口 · Splash 1.8.1")
+            Text("本地接口 · Splash " + (e.identity?.splashVersion ?? ""))
             Button("释放模型内存") { ctl.releaseMemory() }
-                .disabled(!e.running || e.released || ctl.busy || e.active > 0)
+                .disabled(!e.running || e.released || ctl.busy || e.active > 0 || e.waiting > 0)
             Button("复制地址   \(serviceBase)") { ctl.copy(serviceBase,"API 地址已复制") }
-            Button("复制模型   \(serviceModel)") { ctl.copy(serviceModel,"模型 ID 已复制") }
+            if let serviceModel = ctl.serviceModel {
+                Button("复制模型   \(serviceModel)") { ctl.copy(serviceModel,"模型 ID 已复制") }
+            }
+            Button("复制跟随切换的连接配置") { ctl.connection(follow: true) }
+                .disabled(ctl.busy)
             Button("打开模型文件夹") { ctl.models() }
             Divider()
             if ctl.login == .requiresApproval {

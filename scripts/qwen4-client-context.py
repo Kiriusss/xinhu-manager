@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize only the installed loopback Qwen4 clients. Python 3.9+, standard library."""
+"""Synchronize only the installed loopback Splash clients. Python 3.9+, standard library."""
 import argparse
 import contextlib
 import datetime
@@ -15,6 +15,13 @@ import uuid
 from dataclasses import dataclass
 
 MODEL = "qwen4-35b-a3b"
+MUSE = "muse-glimmer-1.5-30b"
+MODELS = {"qat": MODEL, "oq4e": MODEL, "muse": MUSE}
+LABELS = {MODEL: "Qwen4 35B-A3B", MUSE: "Muse Glimmer 1.5 30B"}
+DSH_NAMES = {k: v + " (local DFlash2)" for k, v in LABELS.items()}
+PROVIDER_NAMES = {k: "本机 " + v + " DFlash2" for k, v in LABELS.items()}
+MODEL_IDS = {k: k for k in LABELS}
+CLAUDE_ROLES = ("OPUS", "SONNET", "HAIKU", "FABLE")
 WINDOWS = ("128K", "256K", "384K", "512K")
 BASE = "http://127.0.0.1:8000"
 CONTEXT = "CLAUDE_CODE_MAX_CONTEXT_TOKENS"
@@ -49,13 +56,29 @@ def update(obj, field, target, prior, key):
         obj[field] = target
 
 
-def notes(text, level, prior):
+def switched(value, choices, target, prior, key):
+    # Only translate exact, known values. Never copy arbitrary settings to a backup.
+    if isinstance(value, str) and value in choices.values() and value != choices[target]:
+        prior[key] = value
+        return choices[target]
+    return value
+
+
+def notes(text, level, prior, target):
     if text is None:
         return None
     require(isinstance(text, str), "备注格式不受支持")
     new = NOTE.sub(level, text)
     if new != text:
         prior["notes.windows"] = NOTE.findall(text)
+    # Preserve custom notes. Only the installed template's stock wording is reversible.
+    stock = {
+        MODEL: "Qwen4-35B-A3B Uncensored oQ4e · Splash + Inco DFlash2",
+        MUSE: "Muse Glimmer 1.5 30B · Splash + DFlash2",
+    }
+    tail = " · 本地 Anthropic /v1/messages · " + level
+    if new.endswith(tail):
+        new = switched(new[:-len(tail)], stock, target, prior, "notes.model") + tail
     return new
 
 
@@ -80,28 +103,40 @@ def render(obj, before, pretty=False):
     return text + ("\n" if before.endswith("\n") else "")
 
 
-def claude(config, tokens, prior, optional=False):
+def claude(config, tokens, prior, target, optional=False):
     env = config.get("env")
     matches = (isinstance(env, dict) and endpoint(env.get("ANTHROPIC_BASE_URL"))
-               and env.get("ANTHROPIC_MODEL") == MODEL)
+               and env.get("ANTHROPIC_MODEL") in MODEL_IDS)
     if not matches and optional:
         return False
     require(matches, "Claude 本机模型或地址不匹配")
+    for key in ("ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
+                *("ANTHROPIC_DEFAULT_" + role + "_MODEL" for role in CLAUDE_ROLES)):
+        if key in env and env[key] in MODEL_IDS:
+            env[key] = switched(env[key], MODEL_IDS, target, prior, key)
+            if key + "_NAME" in env:
+                env[key + "_NAME"] = switched(env[key + "_NAME"], LABELS, target,
+                                               prior, key + "_NAME")
     update(env, CONTEXT, str(tokens), prior, CONTEXT)
     update(env, OUTPUT, "128000", prior, OUTPUT)
     return True
 
 
-def dsh(config, tokens, prior):
+def dsh(config, tokens, prior, target):
     require(config.get("api") == "openai-completions" and endpoint(config.get("baseURL"))
             and config.get("name", "local") == "local", "CC Switch 的 local 地址或协议不匹配")
     options = config.get("options", {})
     require(isinstance(options, dict) and
             ("baseURL" not in options or endpoint(options["baseURL"])), "CC Switch 的 local 备用地址不匹配")
     models = config.get("models")
-    require(isinstance(models, dict) and list(models) == [MODEL] and
-            models[MODEL].get("id") == MODEL, "CC Switch 的 local 模型不匹配")
-    model = models[MODEL]
+    require(isinstance(models, dict) and len(models) == 1, "CC Switch 的 local 模型数量不匹配")
+    current, model = next(iter(models.items()))
+    require(current in MODEL_IDS and isinstance(model, dict) and
+            model.get("id") == current, "CC Switch 的 local 模型不匹配")
+    model["id"] = switched(current, MODEL_IDS, target, prior, "model.id")
+    if "name" in model:
+        model["name"] = switched(model["name"], DSH_NAMES, target, prior, "model.name")
+    config["models"] = {target: model}
     require(isinstance(model.get("limit", {}), dict), "CC Switch 的模型容量结构不匹配")
     update(config, "defaultMaxTokens", tokens, prior, "defaultMaxTokens")
     update(model, "contextWindow", tokens, prior, "model.contextWindow")
@@ -110,7 +145,7 @@ def dsh(config, tokens, prior):
 
 # The installed YAML uses either indented lists or indentation-less sequences.
 # Match just the llm-pi-ai > providers > local block, leaving all other bytes intact.
-def yaml_patch(raw, tokens, prior):
+def yaml_patch(raw, tokens, prior, target):
     lines = raw.splitlines(keepends=True)
     def indent(i):
         return len(lines[i]) - len(lines[i].lstrip(" "))
@@ -135,8 +170,16 @@ def yaml_patch(raw, tokens, prior):
     def child(parent, name):
         return one(i for i in block(parent) if indent(i) == indent(parent) + 2
                    and clean(i) == name + ":")
-    plugin = one(i for i in range(len(lines)) if meaningful(i) and
-                 re.fullmatch(r"""- +id: +['"]?llm-pi-ai['"]?""", clean(i)))
+    def rename(i, choices, key):
+        old = scalar(i)
+        new = switched(old, choices, target, prior, key)
+        if old != new:
+            prefix, value = lines[i].split(":", 1)
+            lines[i] = prefix + ":" + value.replace(old, new, 1)
+    def plugins(name):
+        return [i for i in range(len(lines)) if meaningful(i)
+                and clean(i).startswith("- id:") and scalar(i) == name]
+    plugin = one(plugins("llm-pi-ai"))
     local = child(child(child(plugin, "config"), "providers"), "local")
     rows = list(block(local))
     depth = indent(local) + 2
@@ -151,7 +194,21 @@ def yaml_patch(raw, tokens, prior):
     entries = [i for i in rows if models < i < end and indent(i) in (depth, depth + 2)
                and clean(i).startswith("- ")]
     first = one(i for i in entries if indent(i) == indent(entries[0]))
-    require(clean(first).startswith("- id:") and scalar(first) == MODEL, "DSH 的 local 模型不匹配")
+    require(clean(first).startswith("- id:") and scalar(first) in MODEL_IDS, "DSH 的 local 模型不匹配")
+    rename(first, MODEL_IDS, "model.id")
+    names = [i for i in rows if first < i < end and indent(i) == indent(first) + 2
+             and clean(i).startswith("name:")]
+    if names:
+        rename(one(names), DSH_NAMES, "model.name")
+    # A selected local model follows this switch. Other default providers and
+    # session-specific overrides do not belong to this local server.
+    defaults = plugins("agent-default-model")
+    if defaults:
+        config = child(one(defaults), "config")
+        items = [i for i in block(config) if indent(i) == indent(config) + 2]
+        providers = [i for i in items if clean(i).startswith("provider:")]
+        if providers and scalar(one(providers)) == "local":
+            rename(one(i for i in items if clean(i).startswith("model:")), MODEL_IDS, "default.model")
     context = one(i for i in rows if first < i < end and indent(i) == indent(first) + 2
                   and clean(i).startswith("contextWindow:"))
     def number(i, key):
@@ -218,7 +275,7 @@ class FileEdit:
                 os.unlink(tmp)
 
 
-def plan_files(home, level, tokens, old):
+def plan_files(home, level, tokens, old, target):
     files = []
     def load(label, path, patch):
         before, stamp = read_file(path)
@@ -231,7 +288,7 @@ def plan_files(home, level, tokens, old):
         files.append(edit)
     for profile in PROFILES:
         path = home / ".dsh/profiles" / profile / "cordis.patch.yml"
-        load("dsh." + profile, path, lambda raw, prior: yaml_patch(raw, tokens, prior))
+        load("dsh." + profile, path, lambda raw, prior: yaml_patch(raw, tokens, prior, target))
 
     def template(raw, prior):
         nonlocal name
@@ -239,9 +296,10 @@ def plan_files(home, level, tokens, old):
         name = source.get("name")
         require(source.get("app_type") == "claude" and isinstance(name, str) and name,
                 "本机 Claude 模板身份不匹配")
-        claude(source["settings_config"], tokens, prior)
+        claude(source["settings_config"], tokens, prior, target)
+        source["name"] = switched(name, PROVIDER_NAMES, target, prior, "provider.name")
         if "notes" in source:
-            source["notes"] = notes(source["notes"], level, prior)
+            source["notes"] = notes(source["notes"], level, prior, target)
         return render(source, raw, pretty=True)
 
     name = None
@@ -251,7 +309,7 @@ def plan_files(home, level, tokens, old):
     def current_settings(raw, prior):
         nonlocal active
         settings = parse(raw)
-        active = claude(settings, tokens, prior, optional=True)
+        active = claude(settings, tokens, prior, target, optional=True)
         return render(settings, raw, pretty=True)
     if os.path.lexists(current):
         load("claude.active", current, current_settings)
@@ -266,12 +324,14 @@ def db_state(db, name):
     return rows
 
 
-def db_plan(rows, tokens, level, old):
+def db_plan(rows, tokens, level, old, target):
     result = []
     for kind, row_id, name, raw, note in rows:
         config, prior = parse(raw), {}
-        (dsh if kind == "dsh" else claude)(config, tokens, prior)
-        new_note = notes(note, level, prior)
+        (dsh if kind == "dsh" else claude)(config, tokens, prior, target)
+        if kind == "claude":
+            name = switched(name, PROVIDER_NAMES, target, prior, "provider.name")
+        new_note = notes(note, level, prior, target)
         if prior:
             old["cc-switch." + kind] = prior
         result.append((kind, row_id, name, render(config, raw), new_note))
@@ -295,17 +355,22 @@ def connect(path, mode):
     return sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=5, isolation_level=None)
 
 
-def execute(home, level, check):
+def execute(home, level, check, profile="qat"):
     tokens = int(level[:-1]) * 1024
     old = {}
-    files, name, active = plan_files(home, level, tokens, old)
+    model_id = MODELS[profile]
+    files, name, active = plan_files(home, level, tokens, old, model_id)
     path = home / ".cc-switch/cc-switch.db"
     require(stat.S_ISREG(path.lstat().st_mode), "CC Switch 数据库不是常规文件")
     with contextlib.closing(connect(path, "ro")) as reader:
         rows = db_state(reader, name)
-    target = db_plan(rows, tokens, level, old)
+        target = db_plan(rows, tokens, level, old, model_id)
+        new_name = target[0][2]
+        if new_name != name:
+            require(not reader.execute("SELECT 1 FROM providers WHERE app_type='claude' AND name=?",
+                                       (new_name,)).fetchone(), "CC Switch 已存在同名 Claude 提供者")
     pending = [item for item in files if item.before != item.after]
-    summary = f"{level} ({tokens}) · Claude 活动配置{'为本机' if active else '已跳过'}"
+    summary = f"{model_id} · {level} ({tokens}) · Claude 活动配置{'为本机' if active else '已跳过'}"
     if not old or check:
         for item in files:
             item.verify()
@@ -323,16 +388,16 @@ def execute(home, level, check):
             for previous, desired in zip(rows, target):
                 if previous == desired:
                     continue
-                kind, row_id, _, raw, note = desired
-                count = db.execute("""UPDATE providers SET settings_config=?,notes=?
+                kind, row_id, provider_name, raw, note = desired
+                count = db.execute("""UPDATE providers SET name=?,settings_config=?,notes=?
                                         WHERE app_type=? AND id=? AND settings_config=? AND notes IS ?""",
-                                   (raw, note, kind, row_id, previous[3], previous[4])).rowcount
+                                   (provider_name, raw, note, kind, row_id, previous[3], previous[4])).rowcount
                 require(count == 1, "CC Switch 记录已变化")
             for item in pending:
                 item.replace(item.after)
             for item in files:
                 item.verify()
-            require(db_state(db, name) == target, "CC Switch 更新复核失败")
+            require(db_state(db, new_name) == target, "CC Switch 更新复核失败")
             db.commit()
         except BaseException as exc:
             failed = []
@@ -346,17 +411,18 @@ def execute(home, level, check):
             if failed:
                 raise SyncError("并发变更或文件错误，保留外部修改，需复核 " + ", ".join(failed)) from exc
             raise
-    print("已同步 · " + summary + " · 旧数值备份 " + saved.name)
+    print("已同步 · " + summary + " · 旧设置备份 " + saved.name)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="按当前服务窗口同步本机 Qwen4 客户端")
+    parser = argparse.ArgumentParser(description="按当前模型与服务窗口同步本机 Splash 客户端")
     parser.add_argument("level", choices=WINDOWS)
+    parser.add_argument("--profile", choices=tuple(MODELS), default="qat", help="当前本机模型配置")
     parser.add_argument("--check", action="store_true", help="只读预检，不修改配置")
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        execute(Path.home(), args.level, args.check)
+        execute(Path.home(), args.level, args.check, args.profile)
     except SyncError as exc:
         print("同步未完成 · " + str(exc), file=sys.stderr)
         return 1
