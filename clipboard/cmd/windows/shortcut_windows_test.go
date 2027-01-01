@@ -111,6 +111,7 @@ func TestShortcutSupersedesUnfinishedEdgeOnly(t *testing.T) {
 
 func TestMouseDriverShortcuts(t *testing.T) {
 	for _, k := range []quickKey{
+		{"ctrl-alt-f9", "Ctrl+Alt+F9", 21, 0x4003, 0x78},
 		{"ctrl-alt-shift-f9", "Ctrl+Alt+Shift+F9", 20, 0x4007, 0x78},
 		{"f13", "F13", 19, 0x4000, 0x7c},
 	} {
@@ -125,6 +126,18 @@ func TestMouseDriverShortcuts(t *testing.T) {
 			t.Fatal("duplicate or volume key", k)
 		}
 		seen[k.id] = true
+	}
+}
+
+func TestCtrlAltF9RequiresExactModifiers(t *testing.T) {
+	h := padControl{phase: padLive, quick: lookupShortcut("ctrl-alt-f9")}
+	h.pressed[0xa4], h.pressed[0xa2] = true, true
+	if !h.returnChord(0x78) || !h.matchesSwitch(0x78, 3) {
+		t.Fatal("Ctrl+Alt+F9 was not recognized on return")
+	}
+	h.pressed[0xa0] = true
+	if h.returnChord(0x78) || h.matchesSwitch(0x78, 7) {
+		t.Fatal("Shift must distinguish the legacy shortcut")
 	}
 }
 

@@ -29,9 +29,11 @@ const (
 	idQuit
 	idLogin
 	idFiles
+	idLocalMedia
 )
 
 type app struct {
+	local                                                           localMedia
 	desktopLocked, detached                                         bool
 	hub                                                             hub
 	ui                                                              windowStyle
@@ -74,7 +76,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.15", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.16", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)
@@ -347,6 +349,7 @@ func (a *app) interrupt(locked, suspended bool) {
 	if was == (locked || suspended) {
 		return
 	}
+	a.cancelMediaKey()
 	a.resetHub()
 	a.stopBoard()
 	if locked || suspended {
@@ -473,6 +476,11 @@ func run(background bool) {
 	}
 	if !a.prefs.Paused {
 		a.command(link.Command{Op: "start"})
+	}
+	if a.prefs.MediaKey {
+		// A standalone owner may still be exiting. Offer a manual retry in
+		// the tray rather than blocking logon or forcing another app to quit.
+		a.startMediaKey()
 	}
 	a.render()
 	if !background {

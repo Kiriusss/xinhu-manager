@@ -178,6 +178,7 @@ func (a *app) reverseEvent(kind string, data []byte) {
 		a.render()
 		return
 	}
+	a.cancelMediaKey()
 	dst.SetEdgeReturn(a.prefs.EdgeSwitch && p.EdgeReturn)
 	a.dispatchReverse(h.receiver.Start(p, dst, time.Now()))
 }

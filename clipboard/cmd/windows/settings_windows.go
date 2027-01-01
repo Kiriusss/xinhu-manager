@@ -16,6 +16,7 @@ const (
 )
 
 type preferences struct {
+	MediaKey     bool   `json:"mediaKey,omitempty"`
 	EdgeSwitch   bool   `json:"edgeSwitch,omitempty"`
 	SideChord    bool   `json:"sideChord,omitempty"`
 	MotionHz     int    `json:"motionHz,omitempty"`

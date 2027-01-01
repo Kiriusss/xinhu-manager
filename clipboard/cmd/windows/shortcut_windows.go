@@ -11,6 +11,7 @@ type quickKey struct {
 var quickKeys = [...]quickKey{
 	{"f8", "F8", 16, 0x4000, 0x77},
 	{"f13", "F13", 19, 0x4000, 0x7c},
+	{"ctrl-alt-f9", "Ctrl+Alt+F9", 21, 0x4003, 0x78},
 	{"ctrl-alt-shift-f9", "Ctrl+Alt+Shift+F9", 20, 0x4007, 0x78},
 	{"alt-f3", "Alt + F3", 17, 0x4001, 0x72},
 	{"alt-f2", "Alt + F2", 18, 0x4001, 0x71},

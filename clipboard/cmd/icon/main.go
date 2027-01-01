@@ -15,7 +15,7 @@ import (
 
 const manifest = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
- <assemblyIdentity version="5.2.15.0" processorArchitecture="*" name="Xinhu.Clipboard" type="win32"/>
+ <assemblyIdentity version="5.2.16.0" processorArchitecture="*" name="Xinhu.Clipboard" type="win32"/>
  <description>心狐互联</description>
  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
    <requestedExecutionLevel level="asInvoker" uiAccess="false"/>

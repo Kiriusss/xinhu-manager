@@ -309,6 +309,7 @@ func (a *app) beginControl() {
 	if h.phase != padOffer || !a.focused() {
 		return
 	}
+	a.cancelMediaKey()
 	h.phase = padPending
 	id := h.lease.Open(time.Now())
 	if !a.bridgeJSON("enter", h.entryPacket(id, a.prefs.Edge, a.prefs.EdgeSwitch)) {

@@ -237,6 +237,13 @@ func (a *app) menu() {
 		add(1, 0, summary)
 	}
 	add(0, idOpen, "配对与设置")
+	keyLabel, flags := "媒体侧键（Scroll Lock）", uintptr(0)
+	if a.local.keyHook != 0 {
+		flags = 8 // MF_CHECKED
+	} else if a.prefs.MediaKey {
+		keyLabel = "媒体侧键（未启用，点此重试）"
+	}
+	add(flags, idLocalMedia, keyLabel)
 	if a.hasPair {
 		add(0, idPause, a.pauseTitle())
 		if a.canControl() {
@@ -253,7 +260,9 @@ func (a *app) menu() {
 	user.NewProc("SetForegroundWindow").Call(a.hwnd)
 	id, _, _ := user.NewProc("TrackPopupMenu").Call(pop, 0x102, uintptr(pt.x), uintptr(pt.y), 0, a.hwnd, 0)
 	post.Call(a.hwnd, 0, 0, 0)
-	if id != 0 {
+	if id == idLocalMedia {
+		a.toggleMediaKey()
+	} else if id != 0 {
 		a.action(id)
 	}
 }
@@ -325,6 +334,8 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		a.motionDue(uint64(w))
 	case wmSideAction:
 		a.dispatchSides(time.Now())
+	case wmLocalMedia:
+		a.dispatchMediaKey()
 	case wmHotKey:
 		if a.hub.switchKey(w) {
 			a.toggleControl()
@@ -346,6 +357,10 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		defProc.Call(hwnd, m, w, l)
 		return 0
 	case wmTimer:
+		if w == localMediaTimer && a.local.keyHook != 0 {
+			now := time.Now()
+			a.scheduleMediaKey(now, a.local.key.Due(now))
+		}
 		if w == receiveTimer {
 			a.receiverCheck()
 		}
@@ -365,6 +380,7 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 			showWindow.Call(hwnd, 6)
 		}
 	case wmDestroy:
+		a.stopMediaKey()
 		a.resetHub()
 		a.stopBoard()
 		a.cancel()
@@ -402,7 +418,7 @@ func (a *app) loop() {
 		}
 		if m.hwnd == a.hub.pad && a.hub.pad != 0 {
 			// Only messages actually addressed to our visible, foreground
-			// control window are eligible. No background keyboard hooks.
+			// control window are eligible. Local media events never enter it.
 			dispatch.Call(uintptr(unsafe.Pointer(&m)))
 			continue
 		}
