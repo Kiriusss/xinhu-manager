@@ -6,7 +6,7 @@
 
 <p align="center">用独立窗口监控 Mac、测试性能、分析空间，在菜单栏管理本地推理服务和心狐应用。</p>
 
-<p align="center"><strong>v4.6.0</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust</p>
+<p align="center"><strong>v5.2.5</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust / Go</p>
 
 **这里是个人版。** [通用公开预览版](https://github.com/Kiriusss/xinhu-manager/tree/public) 可直接用于系统监控、性能测试与空间分析，各项应用集成均按需开启。两条分支单独编号，安装包和偏好互相独立。
 
@@ -24,13 +24,23 @@
 | 稳定性烤机 | 可组合 CPU、GPU 与内存，选择时长和占空比，观察实时曲线和本轮峰值 |
 | 测试记录 | 本机保存最近 40 次测试，包括中断和失败，选择记录可导出报告 |
 | 空间清理 | 按目录只读分析大文件，按应用统计缓存，单独核对可移入废纸篓的旧文件 |
-| 小功能 | 自动修复 Codex 反复重连，检测 WebSocket 握手和 HTTPS 访问 |
+| 小功能 | 与 Windows 双向跨屏、同步剪贴板和文件，查看设备状态、播放系统声音，自动修复 Codex 反复重连，检测 WebSocket 握手和 HTTPS 访问 |
 
 窗口打开时附加监控按约一秒的间隔运行。短期曲线保存在内存，最多保留 15 分钟与 1,000 组样本。传感器页可导出筛选后的统计或全部留存样本。CSV 速率单位为字节每秒，缺失读数留空。温区与逻辑核心分别展示。GPU 功耗优先取 AppleCLPC，读数无效时改用 GPU Energy。两路均无有效读数时留空。电池健康度是容量比估算值。
 
+### 心狐互联
+
+在「小功能 → 剪贴板同步」发起配对，Windows 端输入 Mac 显示的 IPv4 地址，两端核对相同的六位数字。曾配对的设备升级后自动重连。
+
+在两端开启「双向跨屏」，选好 Windows 显示器和 Mac 所在的方位，在 Mac 选择与它相邻的屏幕。Windows 5.2.6 与 Mac 5.2.5 通过同一局域网连接时，Windows 鼠标可以沿外边缘进入 Mac。按 F8 会直接切到所选 Mac 屏幕中央。沿原边缘移回、再按 F8 或按 Esc 均可返回。保留 Ctrl + 反引号。Windows 心狐设置的「滚轮灵敏度」可选 0.5× 到 6×，默认 2×。Mac 本机鼠标反向进入 Windows 的边缘触发仍有已知问题。
+
+Windows 键盘上的 Alt 对应 Mac 的 Command，Win 对应 Option，Ctrl 保持 Control。Alt + Q 发送 ⌘Q。按 Ctrl + Shift + S，松开后框选复制 Mac 截图。两端按配对身份记住开关，锁屏、暂停或断线时停止转发，原设备重新连接后恢复。
+
+文字、图片、普通文件可双向复制，文件夹请拖进互联窗口发送。静态 PNG 单张最多 48 MiB，每批文件最多 128 项、合计 1 GiB。可选的最近复制记录仅在内存里保留本次连接的内容。Windows 的设备状态、系统声音、主屏截图和快捷操作按需另行启用。详见[安装、操作和故障排查](clipboard/README.md)。
+
 ### Codex 重连修复
 
-在主窗口选择「维护」下的「小功能」。打开页面和「刷新配置」只读取 macOS 系统代理与当前用户的 `~/.codex/config.toml`。如果已在系统中启用代理，ChatGPT 桌面端的 Codex 仍反复显示“正在重新连接 5/5”，点击「自动修复」即可开启 `[features]` 下的 `respect_system_proxy` 并检测连接。任务结束后，请完全退出并重新打开 ChatGPT 或 Codex。
+在主窗口选择「维护」下的「小功能」。打开页面和「刷新 Codex 配置」只读取 macOS 系统代理与当前用户的 `~/.codex/config.toml`。如果已在系统中启用代理，ChatGPT 桌面端的 Codex 仍反复显示“正在重新连接 5/5”，点击「自动修复」即可开启 `[features]` 下的 `respect_system_proxy` 并检测连接。任务结束后，请完全退出并重新打开 ChatGPT 或 Codex。
 
 - 写入前在原目录创建仅当前用户可读写的 `config.toml.before-xinhu-*.bak`，保留原配置的注释、其他选项和权限。可在访达中显示备份。已开启时不重复写入。文件缺失、格式异常、链接路径或并发修改会阻止写入。
 - 「检测连接」单独调用应用内置的 `codex doctor --network-only --json`。收到 HTTP 101 才判定握手成功。可取消，最多等待 30 秒。检测新进程的模型连接，不代替已打开的会话或云端任务验证。
@@ -98,7 +108,7 @@ CPU 单核和多核执行 ARM NEON FP32 乘加，Metal GPU 执行 FP32 计算，
 
 macOS 27 偶尔会在保存设置后继续显示旧图标。心狐管理会等待两秒，把连续操作合并为一次检查。已有辅助功能权限时，应用只读取菜单栏图标归属来核对显示结果。无法读取时，仅在显示设置发生变化、接手异常退出遗留的记录或手动重试后刷新。正常退出时会立即处理待恢复的图标。刷新仅重载当前用户的系统菜单栏，图标可能短暂闪动。应用不会主动请求辅助功能权限。
 
-应用使用本地临时签名。升级后若仍提示无法访问菜单栏偏好，请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中核对当前安装的版本，必要时重新授权并重启应用。
+应用使用本机固定代码签名。升级后若仍提示无法访问菜单栏偏好，请在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中核对当前安装的版本，必要时重新授权并重启应用。
 
 此功能依赖 macOS 的菜单栏偏好格式。系统限制访问时请选择手动调整，或在了解权限范围后为「心狐管理」开启完全磁盘访问权限并重新启动。应用只尝试更新两个目标的菜单栏显示标记，跳过原本已隐藏的图标。两个版本同时管理同一图标时，最后一个解除接管的实例才会恢复显示。异常退出后可重新打开管理器再关闭对应开关，或通过系统设置恢复。
 
@@ -130,16 +140,28 @@ macOS 27 偶尔会在保存设置后继续显示旧图标。心狐管理会等�
 
 ## 构建
 
-需要 macOS 26 或更高版本、支持 macOS 26 SDK 的 Xcode 工具链、Swift 6、Clang 和 Rust 稳定版。仓库包含 Cargo 锁文件，首次构建可能需要下载依赖。面板直接使用透明白狐图案，应用图标由 Xcode 26 或更高版本的 `actool` 根据 `AppIcon.json` 和同一张 `XinhuManager.png` 编译。
+需要 macOS 26 或更高版本、支持 macOS 26 SDK 的 Xcode 工具链、Swift 6、Clang、Rust 稳定版和 Go 1.24 或更高版本。剪贴板组件只使用 Go 标准库，构建脚本支持在仓库的 `.local-toolchain/go/bin` 查找 Go。仓库包含 Cargo 锁文件，首次构建可能需要下载依赖。面板直接使用透明白狐图案，应用图标由 Xcode 26 或更高版本的 `actool` 根据 `AppIcon.json` 和同一张 `XinhuManager.png` 编译。
 
 ```sh
 git clone --branch main --single-branch https://github.com/Kiriusss/xinhu-manager.git
 cd xinhu-manager
+# 全新开发机首次建立签名身份，已有身份时直接复用
+bash scripts/setup-local-signing.sh
 ./build.sh --build-only
+bash tests/test-mac-signing.sh
 codesign --verify --deep --strict "build-only/心狐管理.app"
+# 交叉编译单文件 Windows x64 和 ARM64 托盘客户端
+./clipboard/build.sh windows build-only/windows
+# 制作并解包核验用户级 Windows MSI，另需 Python 3 和 msitools（wixl、msibuild、msiinfo、msiextract）
+./clipboard/build.sh installer build-only/windows-installer
+# 隔离测试使用私有剪贴板和回环地址
+./tests/test-clipboard-board.sh
+# 可选的原生窗口焦点验证会短暂显示跨屏状态条，不转发键鼠
+XH_VISIBLE_FOCUS_TEST=1 ./tests/test-desk-focus.sh
+(cd clipboard && go test -race ./...)
 ```
 
-安装前先退出旧版心狐管理。运行 `./build.sh` 会重新构建并安装至 `/Applications`，已有的同标识应用会移至用户目录下的备份位置。构建脚本采用本地临时签名。首次可执行 `open "/Applications/心狐管理.app" --args --center` 打开主窗口，或使用 `--show` 打开快捷面板。
+安装前先退出旧版心狐管理。运行 `./build.sh` 会重新构建并安装至 `/Applications`，已有的同标识应用会移至用户目录下的备份位置。构建脚本从当前用户的默认钥匙串获取唯一的「Xinhu Manager Local Code Signing」签名身份。请保留该身份，缺失时构建会停止，不会回退到临时签名。主应用和助手分别按应用标识与证书指纹校验。该身份仅用于本地构建，不包含 Apple 公证或商店分发资格。首次可执行 `open "/Applications/心狐管理.app" --args --center` 打开主窗口，或使用 `--show` 打开快捷面板。
 
 硬件采样使用 AppleSMC、IOReport 等本机接口，传感器可用性随系统和机型而变化。PSVR 在界面中单独显示。当前硬件标题和传感器选择针对 M5 Max、36 GB 统一内存的开发机。
 

@@ -1,0 +1,434 @@
+import AppKit
+import Carbon
+
+/// Coordinates are in Quartz logical display units, from the upper left.
+/// The edge names describe the Mac's position relative to Windows.
+enum DeskEdge: String, Codable, CaseIterable {
+    case left, right, top, bottom
+
+    var horizontal: Bool { self == .left || self == .right }
+    var title: String {
+        switch self {
+        case .left: "左侧"
+        case .right: "右侧"
+        case .top: "上方"
+        case .bottom: "下方"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .left: "arrow.left"
+        case .right: "arrow.right"
+        case .top: "arrow.up"
+        case .bottom: "arrow.down"
+        }
+    }
+
+    func entry(_ position: Double, in bounds: CGRect, inset: CGFloat = 11) -> CGPoint {
+        let x = bounds.minX + (bounds.width - 1) * position
+        let y = bounds.minY + (bounds.height - 1) * position
+        let d = min(inset, ((horizontal ? bounds.width : bounds.height) - 1) / 2)
+        switch self {
+        case .left: return CGPoint(x: bounds.maxX - 1 - d, y: y)
+        case .right: return CGPoint(x: bounds.minX + d, y: y)
+        case .top: return CGPoint(x: x, y: bounds.maxY - 1 - d)
+        case .bottom: return CGPoint(x: x, y: bounds.minY + d)
+        }
+    }
+
+    // Keep a visible margin on the entering axis only, including on
+    // displays with negative origins. Do not discard tangential motion.
+    func settling(_ p: CGPoint, in b: CGRect) -> CGPoint {
+        var q = p
+        let margin = min(18, ((horizontal ? b.width : b.height) - 1) / 2)
+        switch self {
+        case .left: q.x = min(p.x, b.maxX - 1 - margin)
+        case .right: q.x = max(p.x, b.minX + margin)
+        case .top: q.y = min(p.y, b.maxY - 1 - margin)
+        case .bottom: q.y = max(p.y, b.minY + margin)
+        }
+        return q
+    }
+
+    func leaving(_ p: CGPoint, bounds: CGRect) -> Bool {
+        switch self {
+        case .left: p.x >= bounds.maxX
+        case .right: p.x < bounds.minX
+        case .top: p.y >= bounds.maxY
+        case .bottom: p.y < bounds.minY
+        }
+    }
+}
+
+struct DeskDisplay: Identifiable, Equatable {
+    let id: CGDirectDisplayID
+    let name: String
+    let bounds: CGRect
+}
+
+enum DeskKeyMap {
+    // Windows VK to hardware key position. Text composition stays with the Mac input method.
+    private static let letters: [CGKeyCode] = [
+        0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6
+    ]
+    private static let digits: [CGKeyCode] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25]
+    private static let numpad: [CGKeyCode] = [82, 83, 84, 85, 86, 87, 88, 89, 91, 92]
+    private static let functions: [CGKeyCode] = [122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+    private static let other: [Int: CGKeyCode] = [
+        0x08:51, 0x09:48, 0x0D:36, 0x10:56, 0x11:59, 0x12:55, 0x20:49,
+        0x21:116, 0x22:121, 0x23:119, 0x24:115, 0x25:123, 0x26:126, 0x27:124, 0x28:125,
+        0x2D:114, 0x2E:117, 0x5B:58, 0x5C:61, 0x5D:110,
+        0x6A:67, 0x6B:69, 0x6D:78, 0x6E:65, 0x6F:75,
+        0xA0:56, 0xA1:60, 0xA2:59, 0xA3:62, 0xA4:55, 0xA5:54,
+        0xBA:41, 0xBB:24, 0xBC:43, 0xBD:27, 0xBE:47, 0xBF:44, 0xC0:50,
+        0xDB:33, 0xDC:42, 0xDD:30, 0xDE:39, 0xE2:10
+    ]
+
+    static func code(_ vk: Int) -> CGKeyCode? {
+        switch vk {
+        case 0x41...0x5A: letters[vk - 0x41]
+        case 0x30...0x39: digits[vk - 0x30]
+        case 0x60...0x69: numpad[vk - 0x60]
+        case 0x70...0x83: functions[vk - 0x70]
+        default: other[vk]
+        }
+    }
+
+    static func flag(_ key: CGKeyCode) -> CGEventFlags {
+        switch key {
+        case 54, 55: .maskCommand
+        case 56, 60: .maskShift
+        case 58, 61: .maskAlternate
+        case 59, 62: .maskControl
+        default: []
+        }
+    }
+}
+
+enum DeskEvent {
+    case move(CGPoint, Int, Int, drag: Int?)
+    case button(CGPoint, Int, down: Bool, count: Int)
+    case scroll(CGPoint, Int32, Int32)
+    case key(CGKeyCode, down: Bool, repeating: Bool)
+
+    func make(source: CGEventSource, flags: CGEventFlags) -> CGEvent? {
+        let event: CGEvent?
+        switch self {
+        case let .move(point, dx, dy, drag):
+            let type: CGEventType = switch drag {
+            case 0: .leftMouseDragged
+            case 1: .rightMouseDragged
+            case .some: .otherMouseDragged
+            case nil: .mouseMoved
+            }
+            let button: CGMouseButton = drag == 1 ? .right : (drag ?? 0) > 1 ? .center : .left
+            event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+            if let drag { event?.setIntegerValueField(.mouseEventButtonNumber, value: Int64(drag)) }
+            event?.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
+            event?.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
+        case let .button(point, number, down, count):
+            let type: CGEventType = switch number {
+            case 0: down ? .leftMouseDown : .leftMouseUp
+            case 1: down ? .rightMouseDown : .rightMouseUp
+            default: down ? .otherMouseDown : .otherMouseUp
+            }
+            let button: CGMouseButton = number == 0 ? .left : number == 1 ? .right : .center
+            event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+            event?.setIntegerValueField(.mouseEventButtonNumber, value: Int64(number))
+            event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+        case let .scroll(point, x, y):
+            event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                            wheel1: y, wheel2: -x, wheel3: 0)
+            event?.location = point
+        case let .key(code, down, repeating):
+            event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+            if !DeskKeyMap.flag(code).isEmpty { event?.type = .flagsChanged }
+            if repeating { event?.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+        }
+        event?.flags = flags
+        return event
+    }
+}
+
+enum DeskIndicator {
+    // Same narrow status stripe in either direction. Only the sending
+    // screen uses this as a foreground event target for the parked pointer.
+    static func frame(in area: CGRect) -> CGRect {
+        let width = min(72, area.width)
+        return CGRect(x: (area.midX - width / 2).rounded(.down), y: area.maxY - 5, width: width, height: 5)
+    }
+}
+
+enum DeskSelectionShortcut {
+    case standard, commandShiftS
+
+    // Symbolic hotkey 31 selects a region to the clipboard. Never synthesize
+    // arbitrary keystrokes from preferences, including the file shortcut.
+    static func configured(in hotkeys: [String: Any]?) -> Self? {
+        guard let hotkeys else { return nil }
+        guard let raw = hotkeys["31"] else { return .standard }
+        guard let entry = raw as? [String: Any], entry["enabled"] as? Bool == true,
+              let value = entry["value"] as? [String: Any], value["type"] as? String == "standard",
+              let p = value["parameters"] as? [Int], p.count == 3 else { return nil }
+        let commandShift: CGEventFlags = [.maskCommand, .maskShift]
+        if p[1] == kVK_ANSI_4, p[2] == Int(commandShift.union(.maskControl).rawValue) {
+            return .standard
+        }
+        if p[1] == kVK_ANSI_S, p[2] == Int(commandShift.rawValue) {
+            return .commandShiftS
+        }
+        return nil
+    }
+}
+
+/// A separate state table keeps injected modifiers and releases scoped to this connection.
+/// Local takeover checks HID counters only. No keyboard monitor or key history.
+@MainActor protocol DeskInputDevice: AnyObject {
+    var trusted: Bool { get }
+    var secure: Bool { get }
+    var activity: UInt64 { get }
+    var displays: [DeskDisplay] { get }
+    var selectionShortcut: DeskSelectionShortcut? { get }
+    func requestPermission()
+    func activate(screen: DeskDisplay) -> Bool
+    func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool
+    func deactivate()
+}
+
+@MainActor final class DeskQuartz: NSObject, DeskInputDevice {
+    private var source: CGEventSource?
+    private var panel: NSPanel?
+    private var original: (point: CGPoint, activity: UInt64)?
+
+    // No accessibility object inspection or control is performed here.
+    // Ask the OS specifically about posting CGEvents, which is what emit() uses.
+    var trusted: Bool { CGPreflightPostEventAccess() }
+    var secure: Bool { IsSecureEventInputEnabled() }
+    var selectionShortcut: DeskSelectionShortcut? {
+        let value = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString,
+                                              "com.apple.symbolichotkeys" as CFString)
+        return .configured(in: value as? [String: Any])
+    }
+    var activity: UInt64 {
+        let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .keyDown, .flagsChanged]
+        return kinds.reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) }
+    }
+    var displays: [DeskDisplay] {
+        NSScreen.screens.compactMap { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+            let id = number.uint32Value
+            let bounds = CGDisplayBounds(id)
+            guard bounds.width >= 32 && bounds.height >= 32 else { return nil }
+            return DeskDisplay(id: id, name: screen.localizedName, bounds: bounds)
+        }
+    }
+
+    func requestPermission() {
+        guard !trusted else { return }
+        _ = CGRequestPostEventAccess()
+        if !trusted, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func activate(screen: DeskDisplay) -> Bool {
+        guard trusted, !secure, let source = CGEventSource(stateID: .privateState),
+              let s = NSScreen.screens.first(where: {
+                  ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screen.id
+              }) else { return false }
+        self.source = source
+        NSCursor.setHiddenUntilMouseMoves(false)
+        let pointer = NSEvent.mouseLocation
+        original = (CGPoint(x: pointer.x, y: CGDisplayBounds(CGMainDisplayID()).height - pointer.y), activity)
+        // The receiving screen stays interactive right up to its edge.
+        let panel = NSPanel(contentRect: DeskIndicator.frame(in: s.visibleFrame),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .statusBar
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = true
+        panel.hasShadow = false
+        panel.backgroundColor = .controlAccentColor
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.orderFrontRegardless()
+        self.panel = panel
+        return true
+    }
+
+    func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool {
+        guard let source, let cg = event.make(source: source, flags: flags) else { return false }
+        cg.post(tap: .cgSessionEventTap)
+        return true
+    }
+    func deactivate() {
+        source = nil
+        panel?.orderOut(nil)
+        panel = nil
+        // A physical takeover owns the new cursor position. Otherwise
+        // restore the Mac's previous location when the pointer travels back.
+        if let original, original.activity == activity, trusted, !secure,
+           displays.contains(where: { $0.bounds.contains(original.point) }) {
+            CGWarpMouseCursorPosition(original.point)
+        }
+        original = nil
+    }
+}
+
+/// Active state exists only between an accepted crossing and a return. Only keys
+/// currently held are kept, so key-up uses the mapping chosen on key-down.
+@MainActor final class DeskCrossing {
+    let id: Int
+    let screen: DeskDisplay
+    let edge: DeskEdge
+    var heartbeat: TimeInterval
+    let localActivity: UInt64
+    private let device: DeskInputDevice
+    private var point: CGPoint
+    private var protectEntryUntil: TimeInterval
+    private var reportedReturnGuard = false
+    private var keys: [(vk: Int, code: CGKeyCode)] = []
+    private var screenshotKeys = Set<Int>()
+    private var buttons: [Int] = []
+    private var clicks: (button: Int, count: Int, point: CGPoint, time: TimeInterval)?
+    private var wheelX = 0, wheelY = 0
+
+    init(id: Int, screen: DeskDisplay, edge: DeskEdge, position: Double, centered: Bool, at now: TimeInterval, device: DeskInputDevice) {
+        self.id = id
+        self.device = device
+        self.screen = screen
+        self.edge = edge
+        self.heartbeat = now
+        self.localActivity = device.activity
+        let b = screen.bounds
+        self.point = centered ? CGPoint(x: b.midX, y: b.midY) : edge.entry(position, in: b, inset: 48)
+        self.protectEntryUntil = now + 0.24
+    }
+    private var flags: CGEventFlags {
+        keys.reduce(into: CGEventFlags()) { $0.formUnion(DeskKeyMap.flag($1.code)) }
+    }
+    var position: Double {
+        let b = screen.bounds
+        return edge.horizontal ? (point.y - b.minY) / (b.height - 1) : (point.x - b.minX) / (b.width - 1)
+    }
+    func enter() -> Bool { device.emit(.move(point, 0, 0, drag: nil), flags: []) }
+
+    /// Returns false at the seam, or if the event cannot be posted.
+    func move(_ dx: Int, _ dy: Int, speed: Double, at now: TimeInterval) -> Bool {
+        let b = screen.bounds
+        var target = CGPoint(x: point.x + CGFloat(dx) * speed, y: point.y + CGFloat(dy) * speed)
+        if buttons.isEmpty && now < protectEntryUntil {
+            if !reportedReturnGuard && edge.leaving(target, bounds: b) {
+                DeskTrace.state("mac-entry-guard")
+                reportedReturnGuard = true
+            }
+            target = edge.settling(target, in: b)
+        }
+        let old = point
+        point.x = min(b.maxX - 1, max(b.minX, target.x))
+        point.y = min(b.maxY - 1, max(b.minY, target.y))
+        if buttons.isEmpty && edge.leaving(target, bounds: b) { return false }
+        let x = Int(point.x.rounded() - old.x.rounded())
+        let y = Int(point.y.rounded() - old.y.rounded())
+        return device.emit(.move(point, x, y, drag: buttons.first), flags: flags)
+    }
+
+    func button(_ index: Int, down: Bool, now: TimeInterval) -> Bool {
+        if buttons.contains(index) == down { return true }
+        // A deliberate click or drag ends the short handoff guard.
+        if down { protectEntryUntil = 0 }
+        var count = 1
+        if down {
+            if let last = clicks, last.button == index, now - last.time <= NSEvent.doubleClickInterval,
+               hypot(last.point.x - point.x, last.point.y - point.y) <= 4 {
+                count = min(last.count + 1, 3)
+            }
+            clicks = (index, count, point, now)
+            buttons.append(index)
+        } else {
+            if let last = clicks, last.button == index { count = last.count }
+            buttons.removeAll { $0 == index }
+        }
+        return device.emit(.button(point, index, down: down, count: count), flags: flags)
+    }
+
+    func scroll(_ dx: Int, _ dy: Int) -> Bool {
+        // WHEEL_DELTA (120) corresponds to 40 logical pixels. Carry exact
+        // integer remainders across high-resolution ticks on each axis.
+        wheelX += dx
+        wheelY += dy
+        let x = Int32(wheelX / 3), y = Int32(wheelY / 3)
+        wheelX %= 3
+        wheelY %= 3
+        if x == 0 && y == 0 { return true }
+        return device.emit(.scroll(point, x, y), flags: flags)
+    }
+
+    func key(_ vk: Int, down: Bool) -> Bool {
+        if screenshotKeys.contains(vk) {
+            if !down { screenshotKeys.remove(vk) }
+            return true
+        }
+        // Only the first S down in an exact Ctrl+Shift+S chord. Never
+        // turn a repeated ordinary S or an existing drag into a capture.
+        if vk == 0x53, down, buttons.isEmpty, flags == [.maskControl, .maskShift],
+           keys.allSatisfy({ !DeskKeyMap.flag($0.code).isEmpty }) {
+            screenshotKeys.insert(vk)
+            guard let shortcut = device.selectionShortcut else { return true }
+            let modifiers = keys
+            screenshotKeys.formUnion(modifiers.map(\.vk))
+            // Ctrl and Shift are already down. For a custom Command-Shift-S
+            // binding remove both possible Ctrl keys before posting S.
+            if shortcut == .commandShiftS {
+                for item in modifiers.reversed() where DeskKeyMap.flag(item.code) == .maskControl {
+                    guard mappedKey(item.vk, down: false) else { return false }
+                }
+            }
+            let target = shortcut == .standard ? 0x34 : 0x53
+            guard mappedKey(0xA4, down: true), mappedKey(target, down: true),
+                  mappedKey(target, down: false), mappedKey(0xA4, down: false) else { return false }
+            // A user may start dragging before letting go of the keys.
+            // Avoid a Ctrl-click or a shift-constrained selection.
+            for modifier in modifiers.reversed() {
+                guard mappedKey(modifier.vk, down: false) else { return false }
+            }
+            return true
+        }
+        return mappedKey(vk, down: down)
+    }
+
+    private func mappedKey(_ vk: Int, down: Bool) -> Bool {
+        if let i = keys.firstIndex(where: { $0.vk == vk }) {
+            let code = keys[i].code
+            if !down {
+                let removed = keys.remove(at: i)
+                guard !keys.contains(where: { $0.code == code }) else { return true }
+                guard device.emit(.key(code, down: false, repeating: false), flags: flags) else {
+                    keys.insert(removed, at: i) // Keep a failed release for finish().
+                    return false
+                }
+                return true
+            }
+            if !DeskKeyMap.flag(code).isEmpty { return true }
+            return device.emit(.key(code, down: true, repeating: true), flags: flags)
+        }
+        guard down else { return true }
+        guard let code = DeskKeyMap.code(vk) else { return true }
+        let duplicate = keys.contains { $0.code == code }
+        keys.append((vk, code))
+        if duplicate { return true }
+        return device.emit(.key(code, down: true, repeating: false), flags: flags)
+    }
+
+    func finish() {
+        screenshotKeys.removeAll()
+        for i in buttons.reversed() { _ = device.emit(.button(point, i, down: false, count: 1), flags: flags) }
+        buttons.removeAll()
+        while let item = keys.popLast() {
+            if !keys.contains(where: { $0.code == item.code }) {
+                _ = device.emit(.key(item.code, down: false, repeating: false), flags: flags)
+            }
+        }
+        device.deactivate()
+    }
+}

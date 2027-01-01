@@ -374,6 +374,8 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ctl.updated = { [weak self] in self?.drawStatus() }
         ctl.openCenter = { [weak self] in self?.showCenter() }
         ModeRelay.shared.start()
+        ClipboardSync.shared.observeSession()
+        ClipboardSync.shared.restore()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(targetDidLaunch(_:)),
             name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         ctl.applyTrayPreferences()
@@ -476,6 +478,21 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         processItem.submenu = processes
         menu.addItem(processItem)
         menu.addItem(.separator())
+        let clipboard = ClipboardSync.shared
+        if clipboard.interconnect.duplexEnabled {
+            _ = row("关闭双向跨屏", #selector(takeBackControl))
+        }
+        if !clipboard.interconnect.taskEvent.isEmpty {
+            menu.addItem(withTitle: clipboard.interconnect.taskEvent, action: nil, keyEquivalent: "")
+        }
+        if !clipboard.imageStatus.isEmpty {
+            menu.addItem(withTitle: clipboard.imageStatus, action: nil, keyEquivalent: "")
+        }
+        if clipboard.canPause {
+            _ = row("暂停心狐互联", #selector(toggleClipboard))
+        } else if clipboard.canResume {
+            _ = row("恢复心狐互联", #selector(toggleClipboard))
+        }
         _ = row("同步快捷面板", #selector(syncPanel))
         _ = row("心狐输入法设置", #selector(inputSettings))
         for module in QuickModule.allCases where module != .sync && module != .input {
@@ -538,8 +555,16 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         trayRefresh?.cancel()
+        ClipboardSync.shared.shutdown()
         ctl.tray.restore()
         ctl.releaseWake()
+    }
+    @objc private func takeBackControl() { ClipboardSync.shared.interconnect.returnControl() }
+
+    @objc private func toggleClipboard() {
+        let clipboard = ClipboardSync.shared
+        if clipboard.canPause { clipboard.pause() }
+        else if clipboard.canResume { clipboard.resume() }
     }
     @objc private func toggleWake() {
         ctl.toggleKeepAwake()

@@ -7,11 +7,15 @@ struct UtilitiesPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                CenterTitle("小功能", "检查和修复常用应用的连接问题") {
+                CenterTitle("小功能", "心狐互联、剪贴板与应用连接修复") {
                     Button { model.start(.refresh) } label: {
-                        Label("刷新配置", systemImage: "arrow.clockwise")
+                        Label("刷新 Codex 配置", systemImage: "arrow.clockwise")
                     }.disabled(model.action != nil)
                 }
+                Divider()
+                InterconnectView(model: ClipboardSync.shared.interconnect)
+                Divider()
+                ClipboardSettings(sync: .shared)
                 Divider()
                 HStack(spacing: 14) {
                     Image(systemName: "arrow.triangle.2.circlepath")

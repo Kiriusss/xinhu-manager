@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- Keep this input ASCII. package.py sets the MSI database code page
+       before inserting the localized product name, shortcut and dialogs. -->
+  <Product Id="$(var.ProductCode)" Name="Xinhu Clipboard" Manufacturer="Xinhu"
+           Version="$(var.Version)" Language="2052" UpgradeCode="1BCD95E6-8B70-40C6-A9A8-AD388C08D3C3">
+    <Package InstallerVersion="500" InstallScope="perUser" Compressed="yes" SummaryCodepage="936"/>
+    <Media Id="1" Cabinet="client.cab" EmbedCab="yes"/>
+    <Icon Id="Xinhu.ico" SourceFile="Xinhu.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="Xinhu.ico"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="DefaultUIFont" Value="Normal"/>
+    <Upgrade Id="1BCD95E6-8B70-40C6-A9A8-AD388C08D3C3">
+      <UpgradeVersion Minimum="0.0.0" IncludeMinimum="yes" Maximum="$(var.Version)" IncludeMaximum="no" Property="OLDPRODUCTS"/>
+      <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="yes" OnlyDetect="yes" Property="NEWERPRODUCT"/>
+    </Upgrade>
+    <Condition Message="A newer or equivalent release is installed.">Installed OR NOT NEWERPRODUCT</Condition>
+    <Property Id="PRIORLOGIN">
+      <RegistrySearch Id="FindLogin" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="XinhuClipboard" Type="raw" Win64="yes"/>
+    </Property>
+    <!-- The startup value is not a KeyPath. A disabled entry must never cause
+         self-repair. The default destination is private installer metadata. -->
+    <Property Id="LoginKey" Value="Software\XinhuClipboard\Installer"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="XinhuClipboard">
+            <Component Id="ClientFiles" Guid="$(var.FilesGuid)" Win64="yes">
+              <File Id="Client" Source="XinhuClipboard.exe" Name="XinhuClipboard.exe"/>
+              <File Id="License" Source="Go-LICENSE.txt" Name="Go-LICENSE.txt"/>
+              <RegistryValue Id="InstalledMarker" Root="HKCU" Key="Software\XinhuClipboard\Installer"
+                             Name="InstalledVersion" Type="string" Value="[ProductVersion]" KeyPath="yes"/>
+              <RegistryValue Id="Login" Root="HKCU" Key="[LoginKey]" Name="XinhuClipboard"
+                             Type="string" Value="&quot;[#Client]&quot; --background"/>
+              <RemoveFolder Id="CleanFolder" On="uninstall"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="$(var.MenuGuid)" Win64="yes">
+          <Shortcut Id="StartShortcut" Name="Xinhu Clipboard" Target="[#Client]" WorkingDirectory="INSTALLFOLDER" Icon="Xinhu.ico"/>
+          <RegistryValue Id="ShortcutMarker" Root="HKCU" Key="Software\XinhuClipboard\Installer"
+                         Name="Shortcut" Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="Xinhu Clipboard" Level="1">
+      <ComponentRef Id="ClientFiles"/>
+      <ComponentRef Id="StartMenu"/>
+    </Feature>
+    <InstallExecuteSequence>
+      <RemoveExistingProducts After="InstallInitialize"/>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

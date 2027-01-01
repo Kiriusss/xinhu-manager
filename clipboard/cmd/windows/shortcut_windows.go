@@ -1,0 +1,95 @@
+package main
+
+// Register only one user-selected shortcut alongside the original Ctrl+grave.
+// The shortcuts belong to a consenting, connected pair. Alt+Q must remain
+// available to the focused Mac app as Command+Q.
+type quickKey struct {
+	name, label       string
+	id, modifiers, vk uintptr
+}
+
+var quickKeys = [...]quickKey{
+	{"f8", "F8", 16, 0x4000, 0x77},
+	{"alt-f3", "Alt + F3", 17, 0x4001, 0x72},
+	{"alt-f2", "Alt + F2", 18, 0x4001, 0x71},
+	{"off", "关闭", 0, 0, 0},
+}
+
+func lookupShortcut(name string) quickKey {
+	if name == "" {
+		return quickKeys[0]
+	}
+	for _, key := range quickKeys {
+		if key.name == name {
+			return key
+		}
+	}
+	return quickKeys[len(quickKeys)-1]
+}
+
+func (k quickKey) register(hwnd uintptr) bool {
+	if k.id == 0 {
+		return true
+	}
+	ok, _, _ := user.NewProc("RegisterHotKey").Call(hwnd, k.id, k.modifiers, k.vk)
+	return ok != 0
+}
+
+func (k *quickKey) unregister(hwnd uintptr) {
+	if k.id != 0 {
+		user.NewProc("UnregisterHotKey").Call(hwnd, k.id)
+	}
+	*k = quickKey{}
+}
+
+func (h *padControl) switchHint() string {
+	if h.quick.id != 0 {
+		return h.quick.label + " 切换屏幕，Esc 返回。"
+	}
+	if h.hotkey {
+		return "Ctrl + 反引号切换屏幕，Esc 返回。"
+	}
+	return "请移过边缘或点切换屏幕，Esc 返回。"
+}
+func (h *padControl) switchKey(id uintptr) bool {
+	return id != 0 && id == h.quick.id || id == switchHotkey && h.hotkey
+}
+
+func (a *app) chooseShortcut() {
+	h := &a.hub
+	if h.requesting || h.choosing || h.phase != padOff || h.receiver.Running() {
+		return
+	}
+	h.choosing = true
+	defer func() { h.choosing = false; a.render() }()
+	labels := make([]string, len(quickKeys))
+	for i, k := range quickKeys {
+		labels[i] = k.label
+		if k.id == 0 {
+			labels[i] = "关闭附加切屏键"
+		}
+		if k.name == lookupShortcut(a.prefs.Shortcut).name {
+			labels[i] = "✓  " + labels[i]
+		}
+	}
+	idx := a.popup(h.shortcutButton, labels)
+	if idx < 0 || idx >= len(quickKeys) {
+		return
+	}
+	key := quickKeys[idx]
+	h.inputStatus = ""
+	if a.duplexReady() && (h.quick.id == 0 || h.quick.id != key.id) {
+		// Do not release the previous working key until the new one is ours.
+		if !key.register(a.hwnd) {
+			h.inputStatus = key.label + " 已被占用，保留原来的切屏键。"
+			return
+		}
+		h.quick.unregister(a.hwnd)
+		h.quick = key
+	}
+	prefs := a.prefs
+	prefs.Shortcut = key.name
+	if a.persist(prefs) {
+		a.syncControl()
+	}
+}

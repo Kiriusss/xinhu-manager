@@ -15,11 +15,13 @@ elif [[ "$#" != 0 ]]; then
 fi
 BUILD="${BUILD_ROOT}/${APP_NAME}.app"
 ICON_SRC="${ROOT}/XinhuManager.png"
-SWIFT=("$ROOT/DesktopProcesses.swift" "$ROOT/ManagerWindow.swift" "$ROOT/UtilitiesPage.swift" "$ROOT/CodexRepair.swift" "$ROOT/CodexDoctor.swift" "$ROOT/Telemetry.swift" "$ROOT/MonitorPages.swift" "$ROOT/TestLab.swift" "$ROOT/TestPages.swift" "$ROOT/HardwareProfile.swift" "$ROOT/ExtraSensors.swift" "$ROOT/BenchEngine.swift" "$ROOT/CleanerEngine.swift" "$ROOT/CleanerPage.swift" "$ROOT/LargeFileScan.swift" "$ROOT/LargeFilePage.swift" "$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/QuickModules.swift" "$ROOT/QuickLayout.swift" "$ROOT/TrayVisibility.swift" "$ROOT/TrayRefresh.swift" "$ROOT/VergeControl.swift" "$ROOT/VergeSystemProxy.swift" "$ROOT/RequestLog.swift" "$ROOT/CCUsage.swift" "$ROOT/UsagePanel.swift" "$ROOT/VergeStatus.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
+SWIFT=("$ROOT"/Interconnect*.swift "$ROOT/ClipboardBoard.swift" "$ROOT/ClipboardSync.swift" "$ROOT/ClipboardSettings.swift" "$ROOT/DesktopProcesses.swift" "$ROOT/ManagerWindow.swift" "$ROOT/UtilitiesPage.swift" "$ROOT/CodexRepair.swift" "$ROOT/CodexDoctor.swift" "$ROOT/Telemetry.swift" "$ROOT/MonitorPages.swift" "$ROOT/TestLab.swift" "$ROOT/TestPages.swift" "$ROOT/HardwareProfile.swift" "$ROOT/ExtraSensors.swift" "$ROOT/BenchEngine.swift" "$ROOT/CleanerEngine.swift" "$ROOT/CleanerPage.swift" "$ROOT/LargeFileScan.swift" "$ROOT/LargeFilePage.swift" "$ROOT/ProcessMeter.swift" "$ROOT/NetworkMeter.swift" "$ROOT/Processes.swift" "$ROOT/FoxStyle.swift" "$ROOT/ModeRelay.swift" "$ROOT/InputConfig.swift" "$ROOT/Integrations.swift" "$ROOT/QuickModules.swift" "$ROOT/QuickLayout.swift" "$ROOT/TrayVisibility.swift" "$ROOT/TrayRefresh.swift" "$ROOT/VergeControl.swift" "$ROOT/VergeSystemProxy.swift" "$ROOT/RequestLog.swift" "$ROOT/CCUsage.swift" "$ROOT/UsagePanel.swift" "$ROOT/VergeStatus.swift" "$ROOT/Status.swift" "$ROOT/Modules.swift" "$ROOT/App.swift" "$ROOT/Panel.swift" "$ROOT/Engine.swift" "$ROOT/Sensors.swift" "$ROOT/Utilization.swift")
 PLIST="${ROOT}/Info.plist"
 
+bash "$ROOT/scripts/sign-mac.sh" check >/dev/null
 rm -rf "${BUILD}" "${BUILD_ROOT}/AppIcon.icon"
-mkdir -p "${BUILD}/Contents/MacOS" "${BUILD}/Contents/Resources"
+mkdir -p "${BUILD}/Contents/MacOS" "${BUILD}/Contents/Resources" "${BUILD}/Contents/Helpers"
+bash "$ROOT/clipboard/build.sh" mac "$BUILD/Contents/Helpers"
 
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/ProcessMeter.cpp" -o "$BUILD_ROOT/ProcessMeter.o"
 xcrun clang++ -std=c++20 -O2 -target arm64-apple-macos26.0 -c "$ROOT/Hardware.cpp" -o "$BUILD_ROOT/Hardware.o"
@@ -51,7 +53,7 @@ xcrun actool "$ICON_DIR" --compile "$RES" --platform macosx --target-device mac 
 test -s "$RES/AppIcon.icns" && test -s "$RES/Assets.car" || exit 1
 sips -Z 126 "$ICON_SRC" --out "$RES/PanelFox.png" >/dev/null
 
-codesign --force --deep --sign - "${BUILD}" >/dev/null
+bash "$ROOT/scripts/sign-mac.sh" app "${BUILD}"
 codesign --verify --deep --strict "${BUILD}"
 if [[ "${1:-}" == "--build-only" ]]; then
   echo "Built: ${BUILD}"

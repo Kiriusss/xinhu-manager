@@ -21,17 +21,21 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>4.6.0</string>
+	<string>5.2.5</string>
 	<key>CFBundleVersion</key>
-	<string>19</string>
+	<string>29</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>与已配对的 Windows 设备通过局域网或 Tailscale 同步剪贴板、文件、键鼠和音频。</string>
+	<key>NSPasteboardUsageDescription</key>
+	<string>仅在你开启同步并连接已配对设备时，读取新复制的文字、图片和所选文件并发送给对方。</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>按你选择的范围读取下载文件的名称、大小和修改时间，用于大文件分析。</string>
+	<string>按你选择的范围读取下载文件的名称、大小和修改时间，用于大文件分析。开启文件同步后，可向已配对的电脑发送你在访达复制的文件。</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>按你选择的范围读取桌面文件的名称、大小和修改时间，用于大文件分析。</string>
+	<string>按你选择的范围读取桌面文件的名称、大小和修改时间，用于大文件分析。开启文件同步后，可向已配对的电脑发送你在访达复制的文件。</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>按你选择的范围读取文稿文件的名称、大小和修改时间，用于大文件分析。</string>
+	<string>按你选择的范围读取文稿文件的名称、大小和修改时间，用于大文件分析。开启文件同步后，可向已配对的电脑发送你在访达复制的文件。</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>读取你选择的外置磁盘目录中的文件元数据，用于大文件分析。</string>
+	<string>读取你选择的外置磁盘目录中的文件元数据，用于大文件分析。开启文件同步后，可向已配对的电脑发送你在访达复制的文件。</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
