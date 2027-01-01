@@ -34,7 +34,7 @@ func AllowDuplex(payload []byte) (enabled, compatible bool) {
 
 func (c *Caps) SetDuplex(enabled bool) {
 	c.Duplex = true // protocol support, independent of the user's switch
-	c.Input, c.Receive = enabled, enabled
+	c.Input, c.Receive, c.SecurePause = enabled, enabled, enabled
 }
 
 func (c Caps) DuplexReady(allowed bool) bool {

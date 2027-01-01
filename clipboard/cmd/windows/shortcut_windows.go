@@ -75,8 +75,12 @@ func (h *padControl) returnChord(key int) bool {
 			mods |= 1 << i
 		}
 	}
+	return h.matchesSwitch(uintptr(key), mods)
+}
+
+func (h *padControl) matchesSwitch(key, mods uintptr) bool {
 	return (h.hotkey && key == 0xc0 && mods == 2) ||
-		(h.quick.id != 0 && uintptr(key) == h.quick.vk && mods == h.quick.modifiers&15)
+		(h.quick.id != 0 && key == h.quick.vk && mods == h.quick.modifiers&15)
 }
 
 func (a *app) chooseShortcut() {

@@ -302,7 +302,7 @@ func (a *activation) runBridge(ctx context.Context, cancel context.CancelFunc, s
 						}
 						continue
 					}
-					if motionFence(cmd.Kind) || cmd.Kind == "leave" {
+					if motionFence(cmd.Kind, cmd.Data) || cmd.Kind == "leave" {
 						if !flush() {
 							return
 						}

@@ -5,6 +5,7 @@ struct DeskCapabilities: Decodable, Equatable {
     var edge: DeskEdge?
     var receive: Bool?
     var duplex: Bool?
+    var securePause: Bool?
     var ready: Bool { input && receive == true && duplex == true && edge != nil }
 }
 
@@ -38,7 +39,7 @@ enum DeskAction: String, CaseIterable, Identifiable {
 
 private struct DeskPacket: Decodable {
     let id: Int
-    let x, y, button, key: Int?
+    let x, y, button, key, gate: Int?
     let down: Bool?
     let edge: DeskEdge?
     let center, edgeReturn: Bool?
@@ -48,6 +49,7 @@ private struct DeskPacket: Decodable {
 private struct DeskReply: Encodable {
     let id: Int
     var pos: Double?
+    var gate: Int?
 }
 
 /// Saved against the authenticated pair, never an IP address, name or
@@ -74,6 +76,7 @@ private struct DeskPreference: Codable {
     private static let prefix = "interconnect.duplex."
     private var announced: Bool?
     @Published private(set) var active = false
+    @Published private(set) var authPaused = false
     @Published private(set) var trusted = false
     @Published private(set) var screens: [DeskDisplay] = []
     @Published private(set) var screenID: CGDirectDisplayID = 0
@@ -120,7 +123,7 @@ private struct DeskPreference: Codable {
         super.init()
         sending.canBegin = { [weak self] in
             guard let self else { return false }
-            return self.allowed && self.crossing == nil
+            return self.allowed && self.crossing == nil && !self.input.secure
         }
     }
 
@@ -263,11 +266,27 @@ private struct DeskPreference: Codable {
     private func reconcile(resend: Bool = false) {
         guard connected else { return }
         let display = screens.first(where: { $0.id == screenID })
-        let canJoin = duplexEnabled && caps.ready && trusted && display != nil && !input.secure
+        let protected = input.secure
+        let retain = caps.securePause == true && crossing != nil
+        let canJoin = duplexEnabled && caps.ready && trusted && display != nil
+            && (retain || (!protected && !authPaused))
+        if canJoin, retain, let visit = crossing, protected || authPaused {
+            if visit.updateGate(protected: protected, at: clock()) {
+                if !authPaused {
+                    authPaused = true
+                    inputStatus = "请在 Mac 上用触控 ID 或本机键盘完成验证。松开 Windows 键鼠后自动恢复，Esc 可返回 Windows。"
+                    DeskTrace.state("auth-paused")
+                }
+                guard send("alive", DeskReply(id: visit.id, gate: visit.gate)) else {
+                    finishInput(message: "暂停确认失败，已返回。")
+                    return
+                }
+            }
+        }
         if !canJoin {
             allowed = false
             endVisits()
-            if duplexEnabled && trusted && input.secure {
+            if duplexEnabled && trusted && protected {
                 inputStatus = "安全输入期间暂时停用跨屏。"
             } else { inputStatus = "" }
         }
@@ -295,6 +314,11 @@ private struct DeskPreference: Codable {
     private func finishInput(reply: Bool = true, message: String = "") {
         guard let visit = crossing else { return }
         crossing = nil
+        if authPaused {
+            authPaused = false
+            nextPermissionCheck = 0
+            DeskTrace.state("auth-ended")
+        }
         active = false
         visit.finish()
         sending.resetEdge()
@@ -303,12 +327,17 @@ private struct DeskPreference: Codable {
     }
 
     private func mayContinue(_ visit: DeskCrossing, now: TimeInterval) -> Bool {
-        if now - visit.heartbeat >= 0.5 {
+        if now - visit.heartbeat >= 0.5 || visit.pauseExpired(at: now) {
             DeskTrace.state("receive-watchdog")
             finishInput(message: "连接超时，已释放全部按键。")
             return false
         }
-        if visit.localActivity != input.activity {
+        // Local typing during authentication belongs to the Mac. A physical
+        // pointer takeover always wins, including while waiting for a gate.
+        let takenOver = visit.awaitingLocalAuthentication
+            ? visit.localPointer != input.pointerActivity
+            : visit.localActivity != input.activity
+        if takenOver {
             DeskTrace.state("mac-local-takeover")
             finishInput()
             return false
@@ -324,7 +353,7 @@ private struct DeskPreference: Codable {
             nextPermissionCheck = now + 1
             let permitted = input.trusted
             if trusted != permitted { trusted = permitted }
-            if !allowed || !trusted || input.secure { reconcile() }
+            if !allowed || !trusted || authPaused || input.secure { reconcile() }
         }
         if let visit = crossing { _ = mayContinue(visit, now: now) }
         if let capture, now - capture.start >= 35 {
@@ -380,13 +409,27 @@ private struct DeskPreference: Codable {
         }
         guard let visit = crossing, visit.id == packet.id else { return }
         if kind == "leave" { DeskTrace.state("windows-ended"); finishInput(reply: false); return }
-        guard mayContinue(visit, now: now) else { return }
-        guard input.trusted, !input.secure else { refresh(); return }
+        guard input.trusted else { refresh(); return }
+        let expectedGate = visit.gate
+        if authPaused || input.secure { reconcile() }
+        guard crossing === visit, mayContinue(visit, now: now) else { return }
+        if authPaused && kind != "hold" { return }
         let ok: Bool
         switch kind {
         case "hold":
             visit.heartbeat = now
-            ok = send("alive", DeskReply(id: visit.id))
+            if authPaused, let ack = packet.gate, ack == expectedGate {
+                guard visit.acknowledge(ack, at: now) else {
+                    finishInput(message: "未能恢复键鼠，已返回。")
+                    return
+                }
+                if visit.gate == nil {
+                    authPaused = false
+                    inputStatus = ""
+                    DeskTrace.state("auth-resumed")
+                }
+            }
+            ok = send("alive", DeskReply(id: visit.id, gate: visit.gate))
         case "move", "scroll":
             guard let dx = packet.x, let dy = packet.y,
                   (-65535...65535).contains(dx), (-65535...65535).contains(dy) else {

@@ -48,6 +48,9 @@ func TestDuplexNegotiation(t *testing.T) {
 		if json.Unmarshal(b, &m) != nil || m["duplex"] != true || m["input"] != enabled || m["receive"] != enabled || m["edge"] != "right" || m["audio"] != true {
 			t.Fatal(string(b))
 		}
+		if v, ok := m["securePause"]; ok != enabled || enabled && v != true {
+			t.Fatal("secure pause must follow duplex consent", string(b))
+		}
 		if c.DuplexReady(false) || c.DuplexReady(true) != enabled {
 			t.Fatal("missing handshake")
 		}

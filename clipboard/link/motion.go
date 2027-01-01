@@ -41,10 +41,16 @@ func motionVisit(b []byte) uint64 {
 	return p.ID
 }
 
-func motionFence(kind string) bool {
+func motionFence(kind string, data []byte) bool {
 	switch kind {
 	case "button", "key", "scroll":
 		return true
+	case "hold":
+		// A pause/resume acknowledgement closes the old input interval.
+		// Commit its cumulative offset before the UI changes state. Plain
+		// heartbeats must not interrupt a continuous stream of motion.
+		var p struct{ Gate uint64 }
+		return json.Unmarshal(data, &p) == nil && p.Gate > 0
 	}
 	return false
 }
@@ -265,7 +271,7 @@ func (a *activation) receiveBridge(ctx context.Context, side *tls.Conn, lane *mo
 						lastAck, lastAckSeq = time.Time{}, 0
 					case f.kind == "leave":
 						rx = offset{}
-					case motionFence(f.kind) && rx.visit != 0:
+					case rx.visit != 0 && motionFence(f.kind, f.data):
 						rx.fence++
 					}
 				}

@@ -5,6 +5,12 @@ import AppKit
 @MainActor private final class TestDesk: DeskInputDevice {
     var trusted = true
     var secure = false
+    var paused = false
+    var pointerActivity: UInt64 = 0
+    func setPaused(_ paused: Bool) -> Bool {
+        self.paused = paused
+        return true
+    }
     var selectionShortcut: DeskSelectionShortcut? = .standard
     var activity: UInt64 = 0
     var displays = [
@@ -25,7 +31,7 @@ import AppKit
         return true
     }
     func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool {
-        precondition(activated)
+        precondition(activated && !paused && !secure)
         if failNextMove, case .move = event {
             failNextMove = false
             return false
@@ -37,7 +43,7 @@ import AppKit
         events.append((event, flags))
         return true
     }
-    func deactivate() { activated = false; deactivations += 1 }
+    func deactivate() { activated = false; paused = false; deactivations += 1 }
 }
 
 @MainActor private final class TestOutput: DeskAudioDevice {
@@ -97,6 +103,107 @@ import AppKit
     func move(_ id: Int, _ x: Int, _ y: Int) {
         receive("move", ["id":id, "x":x, "y":y])
     }
+    func securePrompt() {
+        for id in ["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent",
+                   "com.apple.LocalAuthenticationRemoteService", "com.apple.tcc.AuthorizationPromptService"] {
+            precondition(DeskQuartz.isAuthenticationAgent(id))
+        }
+        precondition(!DeskQuartz.isAuthenticationAgent("com.apple.systempreferences"))
+        precondition(!DeskQuartz.isAuthenticationAgent(nil))
+        func capable() {
+            receive("caps", ["input":true, "receive":true, "duplex":true, "securePause":true,
+                             "shot":true, "audio":true, "monitor":true, "action":true, "edge":"right"])
+        }
+        func hold(_ id: Int, _ gate: Int? = nil, after duration: Double = 0.1) {
+            now += duration
+            var body = ["id":id]
+            body["gate"] = gate
+            receive("hold", body)
+        }
+        connect()
+        capable()
+        service.enableInput(true)
+        enter(1)
+        key(1, 0xA4, true)
+        receive("button", ["id":1, "button":0, "down":true])
+        receive("scroll", ["id":1, "x":0, "y":2])
+        let before = desk.events.count
+        desk.secure = true
+        key(1, 0x56, true)
+        precondition(desk.paused && service.authPaused && service.active && service.allowed)
+        precondition(sent.last!.0 == "alive" && reply["gate"] as? Int == 1 && reply["id"] as? Int == 1)
+        hold(1, 1)
+        for _ in 0..<20 {
+            desk.activity += 1
+            move(1, 500, 4)
+            key(1, 0x41, true)
+            receive("button", ["id":1, "button":0, "down":false])
+            receive("scroll", ["id":1, "x":0, "y":1])
+            hold(1)
+            precondition(service.active && service.authPaused && desk.events.count == before)
+        }
+        service.refresh()
+        desk.secure = false
+        service.checkDeadlines()
+        hold(1, 2) // premature even ACK
+        precondition(service.authPaused && reply["gate"] as? Int == 1)
+        hold(1, 2, after: 0.16) // cannot acknowledge a gate first sent on this tick
+        precondition(service.authPaused && reply["gate"] as? Int == 2)
+        move(1, 2, 4)
+        desk.secure = true // another dialog beats the resume ACK
+        hold(1, 2)
+        precondition(service.authPaused && reply["gate"] as? Int == 3)
+        hold(1, 3)
+        desk.secure = false
+        service.checkDeadlines()
+        hold(1, 2, after: 0.25)
+        precondition(service.authPaused && reply["gate"] as? Int == 4)
+        hold(2, 4) // foreign visit
+        key(1, 0x41, true)
+        precondition(desk.events.count == before && service.authPaused)
+        hold(1, 4)
+        precondition(!service.authPaused && !desk.paused && service.active && reply["gate"] == nil)
+        precondition(desk.events.count == before && desk.activations == 1)
+        receive("scroll", ["id":1, "x":0, "y":1])
+        precondition(desk.events.count == before)
+        move(1, 10, 0)
+        guard case .move(_, 10, 0, drag: nil) = desk.events.last!.0, desk.events.last!.1.isEmpty else { fatalError() }
+        desk.activity += 1
+        service.checkDeadlines()
+        precondition(!service.active)
+        for id in 2...11 {
+            desk.trusted = true
+            desk.secure = false
+            capable()
+            service.enableInput(true)
+            enter(id)
+            desk.secure = true
+            service.checkDeadlines()
+            precondition(service.authPaused && reply["gate"] as? Int == 1)
+            switch id {
+            case 2: receive("leave", ["id":id])
+            case 3: now += 0.51; service.checkDeadlines()
+            case 4: desk.trusted = false; service.checkDeadlines()
+            case 5: service.enableInput(false)
+            case 6: desk.pointerActivity += 1; service.checkDeadlines()
+            case 7: caps()
+            case 8: for _ in 0..<6 { hold(id, after: 0.2) }
+            case 9: canSend = false; hold(id); canSend = true
+            case 10:
+                hold(id, 1)
+                desk.secure = false
+                service.checkDeadlines()
+                hold(id, after: 0.25)
+                desk.activity += 1
+                hold(id, 2)
+            default: service.disconnect()
+            }
+            precondition(!service.active && !service.authPaused && !desk.activated)
+        }
+        precondition(desk.activations == desk.deactivations)
+        print("PASS protected input, repeated prompts, stale ACKs, idle barrier, local takeover, exit and watchdog")
+    }
+
     func controls() {
         connect()
         precondition(!service.allowed && !service.active && !service.caps.input)
@@ -855,6 +962,7 @@ import AppKit
     @MainActor static func main() {
         let tests = DeskTest()
         tests.controls()
+        DeskTest().securePrompt()
         DeskTest().windowsShortcuts()
         DeskTest().clipboardShortcut()
         DeskTest().switchEntry()

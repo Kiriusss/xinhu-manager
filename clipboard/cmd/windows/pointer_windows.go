@@ -191,7 +191,7 @@ func (a *app) motionDue(lease uint64) {
 // an ordering boundary. Deliver all earlier movement before that boundary.
 func (a *app) pointerMotion(now time.Time, flush bool) bool {
 	h := &a.hub
-	if h.phase != padLive {
+	if h.phase != padLive || h.pause.Paused() {
 		return false
 	}
 	p := &h.pointer

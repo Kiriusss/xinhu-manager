@@ -11,6 +11,7 @@ struct InterconnectView: View {
 
     private var crossing: Bool { model.active || sender.controlling }
     private var badge: String {
+        if model.authPaused { return "等待 Mac 本机验证" }
         if model.active { return "指针在 Mac" }
         if sender.controlling { return "指针在 Windows" }
         return model.allowed ? "双向就绪" : "局域网已连接"

@@ -40,6 +40,7 @@ type padControl struct {
 	fromEdge, hoverRetry, focusRetried bool
 	lastRetry                          time.Time
 	lease                              desk.Lease
+	pause                              desk.SecurePause
 	phase                              int
 	pos                                float64
 	restore                            desk.Point
@@ -315,8 +316,9 @@ func (h *padControl) entryPacket(id uint64, edge string, edgeSwitch bool) map[st
 func (a *app) controlReply(kind string, data []byte) {
 	h := &a.hub
 	var msg struct {
-		ID  uint64   `json:"id"`
-		Pos *float64 `json:"pos"`
+		ID   uint64   `json:"id"`
+		Pos  *float64 `json:"pos"`
+		Gate uint64   `json:"gate"`
 	}
 	if json.Unmarshal(data, &msg) != nil || h.phase < padPending || msg.ID != h.lease.ID() {
 		return
@@ -336,7 +338,16 @@ func (a *app) controlReply(kind string, data []byte) {
 		}
 		return
 	}
-	if !h.lease.Confirm(msg.ID, now, kind == "accept") || kind != "accept" {
+	if kind == "alive" {
+		if h.phase != padLive || !h.lease.Confirm(msg.ID, now, false) {
+			return
+		}
+		if msg.Gate != 0 && h.caps.SecurePause && a.visitActive() && a.receiveGate(msg.Gate) {
+			a.renderHub(false)
+		}
+		return
+	}
+	if kind != "accept" || !h.lease.Confirm(msg.ID, now, true) {
 		return
 	}
 	if h.phase != padPending {
@@ -408,8 +419,8 @@ func (a *app) endControl(pos *float64, retry bool) {
 	} else {
 		h.gate.Reset(time.Now())
 	}
-	h.wheel = desk.WheelScale{}
-	h.pressed, h.buttons, h.pasteSeq = [256]bool{}, [5]bool{}, 0
+	h.clearInput()
+	h.pause = desk.SecurePause{}
 	if capture, _, _ := hasCapture.Call(); capture == h.pad {
 		user.NewProc("ReleaseCapture").Call()
 	}
@@ -496,7 +507,11 @@ func (a *app) tickControl() {
 		if h.phase == padPending {
 			return
 		}
-		if !a.inputActive() {
+		if !a.keepVisit() {
+			return
+		}
+		if h.pause.Paused() {
+			a.checkResume(now)
 			return
 		}
 		if a.pointerMotion(now, false) {
@@ -505,7 +520,7 @@ func (a *app) tickControl() {
 	}
 }
 
-func (a *app) inputActive() bool {
+func (a *app) visitActive() bool {
 	h := &a.hub
 	if h.phase != padLive {
 		return false
@@ -515,10 +530,29 @@ func (a *app) inputActive() bool {
 		a.leaveControl(nil)
 		return false
 	}
+	return true
+}
+
+func (a *app) keepVisit() bool {
+	h := &a.hub
+	if !a.visitActive() {
+		return false
+	}
 	// WM_TIMER is low priority. Sustain the lease on foreground messages
 	// too, so a high-polling mouse cannot starve the keepalive.
 	if h.lease.Hold(time.Now()) && !a.bridgeJSON("hold", map[string]any{"id": h.lease.ID()}) {
 		a.leaveControl(nil)
+		return false
+	}
+	return true
+}
+
+func (a *app) inputActive() bool {
+	if !a.keepVisit() {
+		return false
+	}
+	if a.hub.pause.Paused() {
+		a.hub.pause.Activity()
 		return false
 	}
 	return true
@@ -568,7 +602,14 @@ func (a *app) padKey(w, l uintptr, down bool) {
 		a.leaveControl(nil)
 		return
 	}
-	if !a.inputActive() || !a.pointerMotion(time.Now(), true) {
+	if !a.inputActive() {
+		if h.pause.Paused() && down && l&(1<<30) == 0 && h.pausedReturn(w) {
+			h.returned = time.Now()
+			a.leaveControl(nil)
+		}
+		return
+	}
+	if !a.pointerMotion(time.Now(), true) {
 		return
 	}
 	key := desk.VirtualKey(w, l)

@@ -1,14 +1,15 @@
 package desk
 
 type Caps struct {
-	Duplex  bool `json:"duplex"`
-	Receive bool `json:"receive"`
-	Input   bool `json:"input"`
-	Monitor bool `json:"monitor"`
-	Audio   bool `json:"audio"`
-	Shot    bool `json:"shot"`
-	Action  bool `json:"action"`
-	Edge    Side `json:"edge"`
+	Duplex      bool `json:"duplex"`
+	SecurePause bool `json:"securePause,omitempty"`
+	Receive     bool `json:"receive"`
+	Input       bool `json:"input"`
+	Monitor     bool `json:"monitor"`
+	Audio       bool `json:"audio"`
+	Shot        bool `json:"shot"`
+	Action      bool `json:"action"`
+	Edge        Side `json:"edge"`
 }
 
 func (c Caps) Any() bool { return c.Receive || c.Input || c.Monitor || c.Audio || c.Shot || c.Action }

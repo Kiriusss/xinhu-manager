@@ -187,6 +187,8 @@ enum DeskSelectionShortcut {
     var trusted: Bool { get }
     var secure: Bool { get }
     var activity: UInt64 { get }
+    var pointerActivity: UInt64 { get }
+    func setPaused(_ paused: Bool) -> Bool
     var displays: [DeskDisplay] { get }
     var selectionShortcut: DeskSelectionShortcut? { get }
     func requestPermission()
@@ -203,16 +205,31 @@ enum DeskSelectionShortcut {
     // No accessibility object inspection or control is performed here.
     // Ask the OS specifically about posting CGEvents, which is what emit() uses.
     var trusted: Bool { CGPreflightPostEventAccess() }
-    var secure: Bool { IsSecureEventInputEnabled() }
+    // Touch ID may be offered before there is any secure text field.
+    // Only consult the system mode and the foreground app identifier.
+    static func isAuthenticationAgent(_ id: String?) -> Bool {
+        switch id {
+        case "com.apple.LocalAuthentication.UIAgent", "com.apple.LocalAuthenticationRemoteService",
+             "com.apple.SecurityAgent", "com.apple.tcc.AuthorizationPromptService": true
+        default: false
+        }
+    }
+    var secure: Bool {
+        IsSecureEventInputEnabled() || Self.isAuthenticationAgent(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+    }
     var selectionShortcut: DeskSelectionShortcut? {
         let value = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString,
                                               "com.apple.symbolichotkeys" as CFString)
         return .configured(in: value as? [String: Any])
     }
-    var activity: UInt64 {
+    var pointerActivity: UInt64 {
         let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-                                    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .keyDown, .flagsChanged]
+                                    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
         return kinds.reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) }
+    }
+    var activity: UInt64 {
+        pointerActivity + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown))
+            + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged))
     }
     var displays: [DeskDisplay] {
         NSScreen.screens.compactMap { screen in
@@ -256,8 +273,16 @@ enum DeskSelectionShortcut {
         return true
     }
 
+    func setPaused(_ paused: Bool) -> Bool {
+        // Drop the private modifier state without injecting releases into a
+        // protected dialog. Resume with a fresh event source, at the same point.
+        source = paused ? nil : CGEventSource(stateID: .privateState)
+        panel?.backgroundColor = paused ? .systemOrange : .controlAccentColor
+        return paused || source != nil
+    }
+
     func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool {
-        guard let source, let cg = event.make(source: source, flags: flags) else { return false }
+        guard let source, !secure, let cg = event.make(source: source, flags: flags) else { return false }
         cg.post(tap: .cgSessionEventTap)
         return true
     }
@@ -282,7 +307,17 @@ enum DeskSelectionShortcut {
     let screen: DeskDisplay
     let edge: DeskEdge
     var heartbeat: TimeInterval
-    let localActivity: UInt64
+    private(set) var localActivity: UInt64
+    let localPointer: UInt64
+
+    // Positive odd gates stop input. An even gate asks the sender to drain
+    // its queue and wait for idle. Only its matching ordered ACK can reopen.
+    private var generation = 0
+    private(set) var gate: Int?
+    var awaitingLocalAuthentication: Bool { gate.map { !$0.isMultiple(of: 2) } ?? false }
+    private var pauseAcknowledged = false
+    private var clearSince: TimeInterval?
+    private var pauseStarted: TimeInterval = 0
     private let device: DeskInputDevice
     private var point: CGPoint
     private let edgeReturn: Bool
@@ -300,6 +335,7 @@ enum DeskSelectionShortcut {
         self.screen = screen
         self.edge = edge
         self.heartbeat = now
+        self.localPointer = device.pointerActivity
         self.localActivity = device.activity
         let b = screen.bounds
         self.point = centered ? CGPoint(x: b.midX, y: b.midY) : edge.entry(position, in: b, inset: 48)
@@ -423,7 +459,55 @@ enum DeskSelectionShortcut {
         return device.emit(.key(code, down: true, repeating: false), flags: flags)
     }
 
+    func pauseExpired(at now: TimeInterval) -> Bool {
+        gate != nil && !pauseAcknowledged && now - pauseStarted >= 1
+    }
+
+    /// Repeated heartbeats must not extend the settle interval or resurrect
+    /// an old gate. A second prompt can supersede a resume in flight.
+    func updateGate(protected: Bool, at now: TimeInterval) -> Bool {
+        if protected {
+            clearSince = nil
+            guard generation.isMultiple(of: 2) else { return false }
+            if gate == nil {
+                _ = device.setPaused(true)
+                buttons.removeAll()
+                keys.removeAll()
+                screenshotKeys.removeAll()
+                clicks = nil
+                wheelX = 0
+                wheelY = 0
+            }
+            pauseStarted = now
+            pauseAcknowledged = false
+        } else {
+            guard let gate, !gate.isMultiple(of: 2) else { return false }
+            if clearSince == nil { clearSince = now }
+            guard pauseAcknowledged, let clearSince, now - clearSince >= 0.24 else { return false }
+            // Start watching for local typing again before inviting the
+            // sender to resume, even if it takes a long time to go idle.
+            localActivity = device.activity
+        }
+        generation += 1
+        gate = generation
+        return true
+    }
+
+    func acknowledge(_ ack: Int, at now: TimeInterval) -> Bool {
+        guard ack == gate else { return true }
+        if !ack.isMultiple(of: 2) {
+            pauseAcknowledged = true
+        } else {
+            guard !device.secure, device.trusted, device.setPaused(false) else { return false }
+            gate = nil
+            protectEntryUntil = now + 0.24
+        }
+        return true
+    }
+
     func finish() {
+        defer { device.deactivate() }
+        guard gate == nil, device.trusted, !device.secure else { return }
         screenshotKeys.removeAll()
         for i in buttons.reversed() { _ = device.emit(.button(point, i, down: false, count: 1), flags: flags) }
         buttons.removeAll()
@@ -432,6 +516,5 @@ enum DeskSelectionShortcut {
                 _ = device.emit(.key(item.code, down: false, repeating: false), flags: flags)
             }
         }
-        device.deactivate()
     }
 }

@@ -39,6 +39,29 @@ func TestOffsetRecoveryAndFences(t *testing.T) {
 	t.Log("70 ms at 500 Hz: one current offset recovered 35 movements, duplicates and out-of-order packets ignored")
 }
 
+func TestMotionGateFences(t *testing.T) {
+	for _, data := range []string{`{"id":1}`, `{"gate":0}`, `{"gate":-1}`, `{"gate":1.5}`, `{"gate":"2"}`, `{}`} {
+		if motionFence("hold", []byte(data)) {
+			t.Fatal("non-acknowledgement changed fence", data)
+		}
+	}
+	rx := offset{visit: 1, seq: 16, x: 48}
+	for _, data := range []string{`{"id":1,"gate":1}`, `{"id":1,"gate":2}`} {
+		if !motionFence("hold", []byte(data)) || motionFence("alive", []byte(data)) {
+			t.Fatal("only the ordered acknowledgement closes a fence", data)
+		}
+		rx.fence++
+	}
+	for _, old := range []uint32{0, 1} {
+		if _, _, ok := rx.apply(offset{1, 17, old, 144, 0}); ok {
+			t.Fatal("late sample crossed a pause or resume", old)
+		}
+	}
+	if dx, dy, ok := rx.apply(offset{1, 17, 2, 49, 0}); !ok || dx != 1 || dy != 0 {
+		t.Fatal("replayed movement after resume", dx, dy)
+	}
+}
+
 func TestMotionReceiptsExpireAndRecover(t *testing.T) {
 	mac, win := motionTestPair(t)
 	now := time.Now()
@@ -160,8 +183,19 @@ func TestMotionOrderedBridge(t *testing.T) {
 			send("button", []byte(`{"id":1}`))
 			expect("move", 870, -293)
 			expect("button", 900, -293)
+			// The final pre-pause burst must be delivered before the first
+			// acknowledgement even if its datagrams never reached the Mac.
+			for range 20 {
+				send("move", MoveJSON(1, 2, 0))
+			}
+			for _, hold := range []string{`{"id":1,"gate":1}`, `{"id":1}`, `{"id":1,"gate":1}`, `{"id":1,"gate":2}`} {
+				send("hold", []byte(hold))
+				expect("hold", 940, -293)
+			}
+			send("move", MoveJSON(1, 1, 0))
+			expect("move", 941, -293)
 			send("leave", []byte(`{"id":1}`))
-			expect("leave", 900, -293)
+			expect("leave", 941, -293)
 			if udpSeen != (mode == "datagram") {
 				t.Fatal("wrong lane", udpSeen)
 			}
