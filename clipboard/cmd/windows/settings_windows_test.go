@@ -21,8 +21,10 @@ func TestLocalPreferencesAndPairing(t *testing.T) {
 	if old, err := s.readPrefs(); err != nil || !old.Paused || old.Images || !old.Files || !old.Text {
 		t.Fatal("lost legacy settings", err)
 	}
+	p.SideChord = true
+	p.EdgeSwitch = true
 	p.WheelPercent = 150
-	p.Shortcut = "alt-f2"
+	p.Shortcut = "f13"
 	p.Paused = true
 	p.Files = false
 	p.Images = false
@@ -54,5 +56,30 @@ func TestLocalPreferencesAndPairing(t *testing.T) {
 func TestWindowsABI(t *testing.T) {
 	if unsafe.Sizeof(windowClass{}) != 80 || unsafe.Sizeof(notifyIcon{}) != 976 || unsafe.Sizeof(msg{}) != 48 || unsafe.Sizeof(blob{}) != 16 {
 		t.Fatal("unexpected 64-bit Win32 structure layout")
+	}
+}
+
+func TestEdgeAndSideActivationOptIn(t *testing.T) {
+	s := store(t.TempDir())
+	for _, legacy := range []string{"", `{"edge":"right","shortcut":"f8"}`, `{"edge":"right","disableSideChord":true}`} {
+		if legacy != "" {
+			if err := s.write(prefsFile, []byte(legacy)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := s.readPrefs()
+		if err != nil || p.EdgeSwitch || p.SideChord || lookupShortcut(p.Shortcut).name != "f8" {
+			t.Fatal("implicit edge or mouse binding", p, err)
+		}
+		p.Shortcut = "ctrl-alt-shift-f9"
+		for _, edge := range []bool{true, false} {
+			p.EdgeSwitch = edge
+			if err := s.writePrefs(p); err != nil {
+				t.Fatal(err)
+			}
+			if again, err := s.readPrefs(); err != nil || again != p {
+				t.Fatal("lost independent mouse settings", err)
+			}
+		}
 	}
 }

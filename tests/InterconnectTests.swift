@@ -14,7 +14,7 @@ import AppKit
     var requested = 0
     var activated = false
     var events: [(DeskEvent, CGEventFlags)] = []
-    var failNextFour = false
+    var failNextFour = false, failNextMove = false
     var activations = 0, deactivations = 0
     var canActivate = true
     func requestPermission() { requested += 1 }
@@ -26,6 +26,10 @@ import AppKit
     }
     func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool {
         precondition(activated)
+        if failNextMove, case .move = event {
+            failNextMove = false
+            return false
+        }
         if failNextFour, case .key(21, true, _) = event {
             failNextFour = false
             return false
@@ -348,6 +352,58 @@ import AppKit
         precondition(!service.active)
         service.disconnect()
         print("PASS centered shortcut on each side, tangential motion, drag and immediate local return")
+    }
+    func optionalEdgeReturn() {
+        connect()
+        service.selectScreen(2)
+        let b = desk.displays[1].bounds
+        for (index, edge) in DeskEdge.allCases.enumerated() {
+            let id = index + 1
+            caps(true, edge.rawValue)
+            if !service.allowed { service.enableInput(true) }
+            receive("enter", ["id":id, "edge":edge.rawValue, "pos":0.5, "center":true, "edgeReturn":false])
+            let (dx, dy, expected): (Int, Int, CGPoint) = switch edge {
+            case .left: (4000, 0, CGPoint(x:b.maxX - 1, y:b.midY))
+            case .right: (-4000, 0, CGPoint(x:b.minX, y:b.midY))
+            case .top: (0, 4000, CGPoint(x:b.midX, y:b.maxY - 1))
+            case .bottom: (0, -4000, CGPoint(x:b.midX, y:b.minY))
+            }
+            // The full display is immediately available, even during the usual guard.
+            move(id, dx, dy)
+            guard case let .move(p, _, _, nil) = desk.events.last!.0 else { fatalError() }
+            precondition(service.active && p == expected)
+            now += 0.3
+            receive("button", ["id":id, "button":0, "down":true])
+            move(id, dx, dy)
+            guard case let .move(q, _, _, 0) = desk.events.last!.0 else { fatalError() }
+            precondition(q == expected)
+            receive("button", ["id":id, "button":0, "down":false])
+            move(id, dx, dy)
+            precondition(service.active && sent.last!.0 == "accept")
+            switch index {
+            case 0: key(id, 0x1B, true)
+            case 1: receive("leave", ["id":id])
+            case 2: desk.activity += 1; service.checkDeadlines()
+            default: now += 0.51; service.checkDeadlines()
+            }
+            precondition(!service.active && service.allowed && !desk.activated)
+        }
+        caps()
+        receive("enter", ["id":5, "edge":"right", "pos":0.5, "edgeReturn":false])
+        desk.failNextMove = true
+        move(5, -100, 0)
+        precondition(!service.active && !service.inputStatus.isEmpty && sent.last!.0 == "return")
+        // The previous visit's opt-out must not affect new or legacy senders.
+        receive("enter", ["id":6, "edge":"right", "pos":0.5, "edgeReturn":true])
+        now += 0.3
+        move(6, -100, 0)
+        precondition(!service.active && service.inputStatus.isEmpty && sent.last!.0 == "return")
+        enter(7)
+        now += 0.3
+        move(7, -100, 0)
+        precondition(!service.active && sent.last!.0 == "return" && reply["id"] as! Int == 7)
+        service.disconnect()
+        print("PASS per-visit edge opt-out, clamped dragging, Esc, leave, takeover, timeout, failed movement and legacy return")
     }
     func geometry() {
         connect()
@@ -763,6 +819,7 @@ import AppKit
         tests.controls()
         DeskTest().clipboardShortcut()
         DeskTest().switchEntry()
+        DeskTest().optionalEdgeReturn()
         tests.geometry()
         tests.media()
         tests.reverse()

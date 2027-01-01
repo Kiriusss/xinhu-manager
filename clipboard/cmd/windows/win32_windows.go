@@ -3,6 +3,7 @@ package main
 
 import (
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -220,6 +221,9 @@ func (a *app) menu() {
 		user.NewProc("AppendMenuW").Call(pop, flags, id, uintptr(unsafe.Pointer(str(label))))
 	}
 	add(1, 0, a.summary())
+	if a.hub.lastEdgeFailure != "" {
+		add(1, 0, "最近一次触边未成功　"+a.hub.lastEdgeFailure)
+	}
 	if summary := a.mediaSummary(); summary != "" {
 		add(1, 0, summary)
 	}
@@ -307,6 +311,8 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		a.drop(w)
 	case wmMedia:
 		a.finishMedia()
+	case wmSideAction:
+		a.dispatchSides(time.Now())
 	case wmHotKey:
 		if a.hub.switchKey(w) {
 			a.toggleControl()

@@ -31,6 +31,16 @@ func (s Side) Valid() bool { return s == Left || s == Right || s == Top || s == 
 // Seam only accepts an exposed edge, leaving all four corners available to
 // Windows. Never override the boundary between the user's physical displays.
 func (s Side) Seam(b Bounds, all []Bounds, p Point) (float64, bool) {
+	return s.seam(b, all, p, 3)
+}
+
+// While waiting for foreground activation, tolerate slight inward motion
+// within the marker. This wider band can never initiate a new crossing.
+func (s Side) StillAtSeam(b Bounds, all []Bounds, p Point) (float64, bool) {
+	return s.seam(b, all, p, 8)
+}
+
+func (s Side) seam(b Bounds, all []Bounds, p Point, width int) (float64, bool) {
 	if !b.Contains(p) {
 		return 0, false
 	}
@@ -44,22 +54,22 @@ func (s Side) Seam(b Bounds, all []Bounds, p Point) (float64, bool) {
 	}
 	switch s {
 	case Left:
-		if p.X >= b.Left+3 {
+		if p.X >= b.Left+width {
 			return 0, false
 		}
 		q.X = b.Left - 1
 	case Right:
-		if p.X < b.Right-3 {
+		if p.X < b.Right-width {
 			return 0, false
 		}
 		q.X = b.Right
 	case Top:
-		if p.Y >= b.Top+3 {
+		if p.Y >= b.Top+width {
 			return 0, false
 		}
 		q.Y = b.Top - 1
 	case Bottom:
-		if p.Y < b.Bottom-3 {
+		if p.Y < b.Bottom-width {
 			return 0, false
 		}
 		q.Y = b.Bottom
@@ -98,6 +108,9 @@ func (s Side) Restore(b Bounds, pos float64) Point {
 type Gate struct {
 	touching, cooldown time.Time
 	latched            bool
+	failures           uint8
+	anchor             Point
+	anchored           bool
 }
 
 func (g *Gate) Cross(now time.Time, atEdge, safe bool) bool {
@@ -108,8 +121,13 @@ func (g *Gate) Cross(now time.Time, atEdge, safe bool) bool {
 // full-screen. Use a deliberate longer dwell with a visible, free cursor.
 func (g *Gate) CrossWithDwell(now time.Time, atEdge, safe bool, dwell time.Duration) bool {
 	if !atEdge {
-		g.touching = time.Time{}
-		g.latched = false
+		// A new approach gets its own retry budget. A genuine return still
+		// needs its cooldown even after a brief trip off the seam.
+		if g.failures > 0 {
+			*g = Gate{}
+		} else {
+			*g = Gate{cooldown: g.cooldown}
+		}
 		return false
 	}
 	if !safe || now.Before(g.cooldown) || g.latched {
@@ -123,9 +141,52 @@ func (g *Gate) CrossWithDwell(now time.Time, atEdge, safe bool, dwell time.Durat
 	if now.Sub(g.touching) < dwell {
 		return false
 	}
-	g.Reset(now)
+	// Suspend triggering while the offer is in flight. A failed offer
+	// must preserve this approach's retry count until the next outcome.
+	g.touching = time.Time{}
+	g.latched = true
+	g.cooldown = now.Add(500 * time.Millisecond)
 	return true
 }
+
+// Failed is only for edge offers which never became active. Retry twice
+// after a short backoff and a fresh safe dwell, then require movement.
+func (g *Gate) Failed(now time.Time) {
+	switch g.failures {
+	case 0:
+		*g = Gate{failures: 1, cooldown: now.Add(160 * time.Millisecond)}
+	case 1:
+		*g = Gate{failures: 2, cooldown: now.Add(350 * time.Millisecond)}
+	default:
+		g.WaitForMotion(now)
+	}
+}
+
+// The active window changed during an offer. Do not reclaim focus until
+// the user makes a fresh approach or slides along the seam.
+func (g *Gate) WaitForMotion(now time.Time) {
+	*g = Gate{failures: 3, latched: true, cooldown: now.Add(350 * time.Millisecond)}
+}
+
+// EdgeMotion receives only valid seam samples, before Cross. The seam is
+// three pixels wide, so five pixels on either axis implies motion along
+// the edge. Measure displacement from a fixed point to reject jitter.
+func (g *Gate) EdgeMotion(p Point) {
+	if g.failures < 3 {
+		return
+	}
+	if !g.anchored {
+		g.anchor, g.anchored = p, true
+		return
+	}
+	dx, dy := p.X-g.anchor.X, p.Y-g.anchor.Y
+	if dx >= 5 || dx <= -5 || dy >= 5 || dy <= -5 {
+		*g = Gate{cooldown: g.cooldown}
+	}
+}
+
+// Reset latches a completed or explicitly cancelled visit. Motion along
+// the edge may never override that latch.
 func (g *Gate) Reset(now time.Time) {
 	*g = Gate{latched: true, cooldown: now.Add(500 * time.Millisecond)}
 }

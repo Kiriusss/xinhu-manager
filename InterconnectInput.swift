@@ -285,6 +285,7 @@ enum DeskSelectionShortcut {
     let localActivity: UInt64
     private let device: DeskInputDevice
     private var point: CGPoint
+    private let edgeReturn: Bool
     private var protectEntryUntil: TimeInterval
     private var reportedReturnGuard = false
     private var keys: [(vk: Int, code: CGKeyCode)] = []
@@ -293,7 +294,7 @@ enum DeskSelectionShortcut {
     private var clicks: (button: Int, count: Int, point: CGPoint, time: TimeInterval)?
     private var wheelX = 0, wheelY = 0
 
-    init(id: Int, screen: DeskDisplay, edge: DeskEdge, position: Double, centered: Bool, at now: TimeInterval, device: DeskInputDevice) {
+    init(id: Int, screen: DeskDisplay, edge: DeskEdge, position: Double, centered: Bool, edgeReturn: Bool, at now: TimeInterval, device: DeskInputDevice) {
         self.id = id
         self.device = device
         self.screen = screen
@@ -302,6 +303,7 @@ enum DeskSelectionShortcut {
         self.localActivity = device.activity
         let b = screen.bounds
         self.point = centered ? CGPoint(x: b.midX, y: b.midY) : edge.entry(position, in: b, inset: 48)
+        self.edgeReturn = edgeReturn
         self.protectEntryUntil = now + 0.24
     }
     private var flags: CGEventFlags {
@@ -313,11 +315,12 @@ enum DeskSelectionShortcut {
     }
     func enter() -> Bool { device.emit(.move(point, 0, 0, drag: nil), flags: []) }
 
-    /// Returns false at the seam, or if the event cannot be posted.
-    func move(_ dx: Int, _ dy: Int, speed: Double, at now: TimeInterval) -> Bool {
+    enum MoveResult { case moved, returnAtEdge, failed }
+
+    func move(_ dx: Int, _ dy: Int, speed: Double, at now: TimeInterval) -> MoveResult {
         let b = screen.bounds
         var target = CGPoint(x: point.x + CGFloat(dx) * speed, y: point.y + CGFloat(dy) * speed)
-        if buttons.isEmpty && now < protectEntryUntil {
+        if edgeReturn && buttons.isEmpty && now < protectEntryUntil {
             if !reportedReturnGuard && edge.leaving(target, bounds: b) {
                 DeskTrace.state("mac-entry-guard")
                 reportedReturnGuard = true
@@ -327,10 +330,10 @@ enum DeskSelectionShortcut {
         let old = point
         point.x = min(b.maxX - 1, max(b.minX, target.x))
         point.y = min(b.maxY - 1, max(b.minY, target.y))
-        if buttons.isEmpty && edge.leaving(target, bounds: b) { return false }
+        if edgeReturn && buttons.isEmpty && edge.leaving(target, bounds: b) { return .returnAtEdge }
         let x = Int(point.x.rounded() - old.x.rounded())
         let y = Int(point.y.rounded() - old.y.rounded())
-        return device.emit(.move(point, x, y, drag: buttons.first), flags: flags)
+        return device.emit(.move(point, x, y, drag: buttons.first), flags: flags) ? .moved : .failed
     }
 
     func button(_ index: Int, down: Bool, now: TimeInterval) -> Bool {

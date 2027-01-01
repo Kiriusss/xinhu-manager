@@ -25,6 +25,8 @@ const (
 )
 
 type padControl struct {
+	lastEdgeFailure                    string
+	sides                              sideButtons
 	pad, prior                         uintptr
 	screens                            []display
 	layout                             []desk.Bounds
@@ -76,14 +78,31 @@ func (a *app) canControl() bool {
 	h := &a.hub
 	return a.duplexReady() && !h.receiver.Running() && !h.choosing && !h.requesting
 }
+
+// When both mouse gestures are off, there is no idle mouse polling. A
+// shortcut still starts the normal focus, input and heartbeat timer.
+func (a *app) needsControlTimer() bool {
+	return a.prefs.EdgeSwitch || a.prefs.SideChord || a.hub.phase != padOff
+}
+func (a *app) updateControlTimer() bool {
+	if !a.needsControlTimer() {
+		user.NewProc("KillTimer").Call(a.hwnd, controlTimer)
+		return true
+	}
+	timer, _, _ := user.NewProc("SetTimer").Call(a.hwnd, controlTimer, 16, 0)
+	return timer != 0
+}
 func (a *app) syncControl() {
 	h := &a.hub
 	if !h.caps.Input {
 		h.allowed = false
 	}
 	if !a.duplexReady() {
+		a.syncSides(false)
 		a.returnInput(false)
 		a.leaveControl(nil)
+		h.gate = desk.Gate{}
+		h.lastEdgeFailure = ""
 		user.NewProc("KillTimer").Call(a.hwnd, controlTimer)
 		h.quick.unregister(a.hwnd)
 		if h.hotkey {
@@ -92,11 +111,12 @@ func (a *app) syncControl() {
 		}
 		return
 	}
-	if timer, _, _ := user.NewProc("SetTimer").Call(a.hwnd, controlTimer, 16, 0); timer == 0 {
+	if !a.updateControlTimer() {
 		h.caps.SetDuplex(false)
 		a.syncControl()
 		return
 	}
+	a.syncSides(true)
 	if h.quick.id == 0 {
 		h.quick = lookupShortcut(a.prefs.Shortcut)
 		if !h.quick.register(a.hwnd) {
@@ -164,13 +184,19 @@ func (h *padControl) promote(now time.Time) uint64 {
 
 func (a *app) offerControl(restore desk.Point, pos float64, fromEdge bool) {
 	h := &a.hub
-	if h.phase != padOff || !a.canControl() {
+	if h.phase != padOff || !a.canControl() || (fromEdge && !a.prefs.EdgeSwitch) {
 		return
 	}
 	h.phase, h.pos, h.restore, h.offered = padOffer, pos, restore, time.Now()
 	h.fromEdge, h.hoverRetry, h.focusRetried, h.lastRetry = fromEdge, false, false, time.Time{}
 	b := h.layout[h.selected]
 	h.inputStatus = ""
+	if !a.updateControlTimer() {
+		a.failOffer("无法启动跨屏计时器")
+		h.inputStatus = "无法启动跨屏计时器，请重新打开程序。"
+		a.render()
+		return
+	}
 	h.prior, _, _ = foreground.Call()
 	// A small solid marker is the only foreground window. There are no
 	// text prompts, click-through layers or child HWNDs to eat wheel events.
@@ -178,7 +204,7 @@ func (a *app) offerControl(restore desk.Point, pos float64, fromEdge bool) {
 	// Never send anything until Windows grants focus. If the initial
 	// request fails, actual mouse messages on the marker let us retry.
 	if ok, _, _ := user.NewProc("SetWindowPos").Call(h.pad, ^uintptr(0), uintptr(int32(box.Left)), uintptr(int32(box.Top)), 0, 0, 0x51); ok == 0 {
-		a.leaveControl(nil)
+		a.failOffer("窗口未显示")
 		return
 	}
 	if h.phase == padOffer {
@@ -206,10 +232,10 @@ func (a *app) checkOffer(now time.Time) {
 		p, ok := readPoint()
 		b := h.layout[h.selected]
 		side := desk.Side(a.prefs.Edge)
-		pos, edge := side.Seam(b, h.layout, p)
+		pos, edge := side.StillAtSeam(b, h.layout, p)
 		current, _, _ := foreground.Call()
 		if !ok || !edge || (current != 0 && current != h.prior && current != h.pad) {
-			a.leaveControl(nil)
+			a.interruptOffer()
 			if ok && !edge {
 				h.gate = desk.Gate{}
 			}
@@ -238,7 +264,7 @@ func (a *app) checkOffer(now time.Time) {
 		if !buttonsUp() {
 			reason = "切屏前请先松开鼠标按键。"
 		}
-		a.leaveControl(nil)
+		a.failOffer("等待焦点超时")
 		h.inputStatus = reason + h.switchHint()
 		a.render()
 		return
@@ -258,7 +284,7 @@ func (a *app) focused() bool {
 
 func (a *app) beginControl() {
 	h := &a.hub
-	if h.phase != padOffer || !a.canControl() || !buttonsUp() {
+	if h.phase != padOffer || !a.canControl() || !primaryButtonsUp() || (!h.sides.chord.Paired() && !buttonsUp()) {
 		return
 	}
 	if !h.focusRetried && !a.focused() {
@@ -274,15 +300,15 @@ func (a *app) beginControl() {
 	}
 	h.phase = padPending
 	id := h.lease.Open(time.Now())
-	if !a.bridgeJSON("enter", h.entryPacket(id, a.prefs.Edge)) {
-		a.leaveControl(nil)
+	if !a.bridgeJSON("enter", h.entryPacket(id, a.prefs.Edge, a.prefs.EdgeSwitch)) {
+		a.failOffer("请求未发出")
 	}
 }
 
 // Only an explicit switch requests a centered landing. Prior peers ignore
 // the optional field and keep their default edge location.
-func (h *padControl) entryPacket(id uint64, edge string) map[string]any {
-	return map[string]any{"id": id, "edge": edge, "pos": h.pos, "center": !h.fromEdge}
+func (h *padControl) entryPacket(id uint64, edge string, edgeSwitch bool) map[string]any {
+	return map[string]any{"id": id, "edge": edge, "pos": h.pos, "center": !h.fromEdge, "edgeReturn": edgeSwitch}
 }
 
 func (a *app) controlReply(kind string, data []byte) {
@@ -296,13 +322,14 @@ func (a *app) controlReply(kind string, data []byte) {
 	}
 	now := time.Now()
 	if !a.canControl() || !a.focused() || !h.lease.Live(now) {
-		a.leaveControl(nil)
+		a.failOffer("确认前失焦或超时")
 		return
 	}
 	if kind == "return" {
-		pending := h.phase == padPending
-		a.leaveControl(msg.Pos)
-		if pending {
+		if h.phase != padPending {
+			a.leaveControl(msg.Pos)
+		} else {
+			a.failOffer("Mac 未接受")
 			h.inputStatus = "Mac 暂未接受切屏，请检查安全输入和目标屏幕。"
 			a.render()
 		}
@@ -321,17 +348,17 @@ func (a *app) controlReply(kind string, data []byte) {
 	user.NewProc("SetCapture").Call(h.pad)
 	capture, _, _ := hasCapture.Call()
 	if h.phase != padPending || capture != h.pad || !a.focused() || !a.canControl() || !h.lease.Active(time.Now()) {
-		a.leaveControl(nil)
+		a.interruptOffer()
 		return
 	}
-	h.phase, h.motionAt = padLive, time.Time{}
-	user.NewProc("SetCursor").Call(0)
 	if !h.pointer.start(systemPointer{}, h.pad, h.layout, box.Center()) {
-		a.leaveControl(nil)
+		a.failOffer("鼠标固定失败")
 		h.inputStatus = "Windows 暂时限制了鼠标移动，请离开独占鼠标的应用后再试。"
 		a.render()
 		return
 	}
+	h.phase, h.motionAt = padLive, time.Time{}
+	user.NewProc("SetCursor").Call(0)
 	if !a.inputActive() {
 		return
 	}
@@ -339,7 +366,26 @@ func (a *app) controlReply(kind string, data []byte) {
 	a.refreshTray()
 }
 
-func (a *app) leaveControl(pos *float64) {
+// Only unsuccessful edge offers are eligible for bounded retries. Escape,
+// explicit switches, loss of permission and completed visits stay latched.
+func (a *app) interruptOffer() {
+	h := &a.hub
+	interrupted := h.fromEdge && (h.phase == padOffer || h.phase == padPending) && a.canControl()
+	a.leaveControl(nil)
+	if interrupted && a.canControl() && h.phase == padOff {
+		h.gate.WaitForMotion(time.Now())
+	}
+}
+func (a *app) failOffer(reason string) {
+	h := &a.hub
+	retry := h.fromEdge && (h.phase == padOffer || h.phase == padPending) && a.canControl()
+	if retry {
+		h.lastEdgeFailure = time.Now().Format("15:04:05") + "  " + reason
+	}
+	a.endControl(nil, retry)
+}
+func (a *app) leaveControl(pos *float64) { a.endControl(pos, false) }
+func (a *app) endControl(pos *float64, retry bool) {
 	h := &a.hub
 	if h.phase == padOff {
 		return
@@ -348,12 +394,19 @@ func (a *app) leaveControl(pos *float64) {
 	prior := h.prior
 	h.prior = 0
 	h.phase = padOff
+	if !a.needsControlTimer() {
+		user.NewProc("KillTimer").Call(a.hwnd, controlTimer)
+	}
 	restore := h.pointer.stop()
 	if active {
 		a.bridgeJSON("leave", map[string]any{"id": h.lease.ID()})
 	}
 	h.lease.Close()
-	h.gate.Reset(time.Now())
+	if retry {
+		h.gate.Failed(time.Now())
+	} else {
+		h.gate.Reset(time.Now())
+	}
 	h.wheel = desk.WheelScale{}
 	h.pressed, h.buttons, h.pasteSeq = [256]bool{}, [5]bool{}, 0
 	if capture, _, _ := hasCapture.Call(); capture == h.pad {
@@ -363,12 +416,12 @@ func (a *app) leaveControl(pos *float64) {
 		p := h.restore
 		if h.selected >= 0 && h.selected < len(h.layout) {
 			b, side := h.layout[h.selected], desk.Side(a.prefs.Edge)
-			if pos != nil {
+			if pos != nil && a.prefs.EdgeSwitch {
 				p = side.Restore(b, *pos)
-			} else if where, edge := side.Seam(b, h.layout, p); edge {
+			} else if where, edge := side.Seam(b, h.layout, p); edge && a.prefs.EdgeSwitch {
 				p = side.Restore(b, where)
 			}
-			if warp(p) {
+			if warp(p) && a.prefs.EdgeSwitch {
 				if actual, ok := readPoint(); ok {
 					h.gate.AfterWarp(time.Now(), side, b, h.layout, actual)
 				}
@@ -395,6 +448,9 @@ func (a *app) leaveControl(pos *float64) {
 
 func (a *app) tickControl() {
 	h := &a.hub
+	if h.sides.hook != 0 {
+		a.dispatchSides(time.Now())
+	}
 	if !a.canControl() {
 		a.leaveControl(nil)
 		return
@@ -402,6 +458,10 @@ func (a *app) tickControl() {
 	now := time.Now()
 	switch h.phase {
 	case padOff:
+		// A hotkey-only desktop must not sample, arm or activate at the seam.
+		if !a.prefs.EdgeSwitch {
+			return
+		}
 		p, ok := readPoint()
 		b := h.layout[h.selected]
 		pos, edge := desk.Side(a.prefs.Edge).Seam(b, h.layout, p)
@@ -409,7 +469,8 @@ func (a *app) tickControl() {
 			h.gate.Cross(now, false, false)
 			return
 		}
-		safe := buttonsUp()
+		h.gate.EdgeMotion(p)
+		safe := buttonsUp() && !h.sides.chord.BlocksEdge(now)
 		var ready bool
 		if fullScreen(b) {
 			ready = h.gate.CrossWithDwell(now, true, safe && cursorVisible(), 220*time.Millisecond)
@@ -424,7 +485,7 @@ func (a *app) tickControl() {
 	case padPending, padLive:
 		if !h.lease.Live(now) || !a.focused() {
 			pending := h.phase == padPending
-			a.leaveControl(nil)
+			a.failOffer("确认前失焦或超时")
 			if pending {
 				h.inputStatus = "上次切换在确认前超时或失去焦点。" + h.switchHint()
 				a.render()
@@ -589,11 +650,11 @@ func (a *app) padProc(hwnd, m, w, l uintptr) uintptr {
 	h := &a.hub
 	switch m {
 	case 0x08, 0x1f, 0x215, wmClose: // lost focus, cancel mode, lost capture, close
-		a.leaveControl(nil)
+		a.interruptOffer()
 		return 0
 	case wmActivate:
 		if w&0xffff == 0 {
-			a.leaveControl(nil)
+			a.interruptOffer()
 		}
 	case 0x20: // WM_SETCURSOR
 		if h.phase == padLive {

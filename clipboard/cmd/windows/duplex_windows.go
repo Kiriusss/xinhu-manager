@@ -47,7 +47,7 @@ func (a *app) chooseDuplex() {
 		}
 		session, pair := a.state.Session, a.state.PairID
 		h.choosing = true
-		ok := dialog(a.hwnd, "与这台已配对的 Mac 开启双向跨屏？\r\n\r\n两台电脑的键盘和鼠标都可以移到另一块屏幕。将为这对设备记住此选择，重连或解锁后自动恢复。\r\n\r\n按 Esc 或移回边缘即可返回，触碰目标电脑的键鼠也可结束当前跨屏。取消勾选可随时关闭。", 0x134) == 6
+		ok := dialog(a.hwnd, "与这台已配对的 Mac 开启双向跨屏？\r\n\r\n两台电脑的键盘和鼠标都可以移到另一块屏幕。将为这对设备记住此选择，重连或解锁后自动恢复。\r\n\r\n按 Esc 或再次按切屏键即可返回，触碰目标电脑的键鼠也可结束当前跨屏。取消勾选可随时关闭。", 0x134) == 6
 		h.choosing = false
 		if !ok || !a.duplexAvailable() || a.state.Session != session || a.state.PairID != pair {
 			a.render()

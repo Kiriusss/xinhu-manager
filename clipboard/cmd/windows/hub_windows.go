@@ -31,6 +31,7 @@ const (
 	idDisable
 	idShortcut
 	idWheel
+	idEdgeSwitch
 
 	wmMedia     = 0x8003
 	wmDropFiles = 0x233
@@ -45,7 +46,7 @@ type historyEntry struct {
 type hub struct {
 	receiving
 	padControl
-	screen, where, enable, now, guide, hint                          uintptr
+	screen, where, enable, edgeToggle, now, guide, hint              uintptr
 	historyButton, cancelFile, monitor, audio, shot, action, sharing uintptr
 	historyOn, legacy                                                bool
 	history                                                          []historyEntry
@@ -128,6 +129,10 @@ func enable(hwnd uintptr, enabled bool) {
 	user.NewProc("EnableWindow").Call(hwnd, boolArg(enabled))
 }
 
+func (h *hub) canChangeSwitch() bool {
+	return !h.requesting && !h.choosing && h.phase == padOff && !h.receiver.Running()
+}
+
 func (a *app) renderHub(hideHint bool) {
 	h := &a.hub
 	connected, ready := a.connected(), a.sharingAllowed()
@@ -163,7 +168,9 @@ func (a *app) renderHub(hideHint bool) {
 	enable(h.now, a.canControl())
 	choice := lookupShortcut(a.prefs.Shortcut)
 	text(h.shortcutButton, "切屏键　"+choice.label)
-	canChange := !h.requesting && !h.choosing && h.phase == padOff && !h.receiver.Running()
+	canChange := h.canChangeSwitch()
+	check(h.edgeToggle, a.prefs.EdgeSwitch)
+	enable(h.edgeToggle, canChange)
 	enable(h.shortcutButton, canChange)
 	text(h.wheelButton, "滚轮灵敏度　"+wheelLabel(a.prefs.WheelPercent))
 	enable(h.wheelButton, canChange)
@@ -179,7 +186,7 @@ func (a *app) renderHub(hideHint bool) {
 	case h.pad == 0:
 		text(h.guide, "无法创建跨屏焦点窗口，请重新打开程序。")
 	case a.prefs.DuplexPair == "":
-		text(h.guide, "选择本机屏幕和 Mac 的方位。两端各开启一次，鼠标移过边缘，键盘自动跟随。")
+		text(h.guide, "在两端开启双向跨屏后，按切屏键即可切换键鼠。也可勾选「边缘切换」。")
 	case !h.caps.Input:
 		text(h.guide, "双向跨屏已暂挂。这对设备恢复局域网连接后会自动继续。")
 	case h.legacy:
@@ -190,6 +197,8 @@ func (a *app) renderHub(hideHint bool) {
 		text(h.guide, "指针已移到 Mac。"+h.switchHint())
 	case choice.id != 0 && h.quick.id == 0:
 		text(h.guide, choice.label+" 已被占用，请在下方更换切屏键。\r\n"+h.switchHint())
+	case a.prefs.SideChord && h.sides.hook == 0:
+		text(h.guide, "双侧键切屏暂不可用。"+h.switchHint())
 	case h.inputStatus != "":
 		text(h.guide, h.inputStatus)
 	default:
@@ -205,6 +214,18 @@ func (a *app) renderHub(hideHint bool) {
 func (a *app) hubAction(id uintptr) bool {
 	h := &a.hub
 	switch id {
+	case idEdgeSwitch:
+		if h.canChangeSwitch() {
+			next := a.prefs
+			next.EdgeSwitch = checked(h.edgeToggle)
+			if !a.persist(next) {
+				return true
+			}
+			h.gate = desk.Gate{}
+			h.inputStatus, h.lastEdgeFailure = "", ""
+			a.syncControl()
+		}
+		a.render()
 	case idWheel:
 		a.chooseWheel()
 	case idShortcut:

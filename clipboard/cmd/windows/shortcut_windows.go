@@ -10,6 +10,8 @@ type quickKey struct {
 
 var quickKeys = [...]quickKey{
 	{"f8", "F8", 16, 0x4000, 0x77},
+	{"f13", "F13", 19, 0x4000, 0x7c},
+	{"ctrl-alt-shift-f9", "Ctrl+Alt+Shift+F9", 20, 0x4007, 0x78},
 	{"alt-f3", "Alt + F3", 17, 0x4001, 0x72},
 	{"alt-f2", "Alt + F2", 18, 0x4001, 0x71},
 	{"off", "关闭", 0, 0, 0},
@@ -43,13 +45,19 @@ func (k *quickKey) unregister(hwnd uintptr) {
 }
 
 func (h *padControl) switchHint() string {
+	if h.sides.hook != 0 {
+		if h.quick.id != 0 {
+			return h.quick.label + " 或双侧键切屏，Esc 返回。"
+		}
+		return "双侧键一起按切屏，Esc 返回。"
+	}
 	if h.quick.id != 0 {
-		return h.quick.label + " 切换屏幕，Esc 返回。"
+		return h.quick.label + " 切屏，Esc 返回。"
 	}
 	if h.hotkey {
 		return "Ctrl + 反引号切换屏幕，Esc 返回。"
 	}
-	return "请移过边缘或点切换屏幕，Esc 返回。"
+	return "点「切换屏幕」进入，Esc 返回。"
 }
 func (h *padControl) switchKey(id uintptr) bool {
 	return id != 0 && id == h.quick.id || id == switchHotkey && h.hotkey
@@ -57,7 +65,7 @@ func (h *padControl) switchKey(id uintptr) bool {
 
 func (a *app) chooseShortcut() {
 	h := &a.hub
-	if h.requesting || h.choosing || h.phase != padOff || h.receiver.Running() {
+	if !h.canChangeSwitch() {
 		return
 	}
 	h.choosing = true
@@ -65,6 +73,9 @@ func (a *app) chooseShortcut() {
 	labels := make([]string, len(quickKeys))
 	for i, k := range quickKeys {
 		labels[i] = k.label
+		if k.name == "f13" {
+			labels[i] += "  （推荐绑定到鼠标侧键）"
+		}
 		if k.id == 0 {
 			labels[i] = "关闭附加切屏键"
 		}
@@ -72,7 +83,20 @@ func (a *app) chooseShortcut() {
 			labels[i] = "✓  " + labels[i]
 		}
 	}
+	sideLabel := "同时按两个原生侧键切屏"
+	if a.prefs.SideChord {
+		sideLabel = "✓  " + sideLabel
+	}
+	labels = append(labels, sideLabel)
 	idx := a.popup(h.shortcutButton, labels)
+	if idx == len(quickKeys) {
+		prefs := a.prefs
+		prefs.SideChord = !prefs.SideChord
+		if a.persist(prefs) {
+			a.syncControl()
+		}
+		return
+	}
 	if idx < 0 || idx >= len(quickKeys) {
 		return
 	}

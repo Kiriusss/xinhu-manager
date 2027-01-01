@@ -37,7 +37,7 @@ struct InterconnectView: View {
                         }
                     }
                     Text(model.connected
-                         ? "鼠标移过屏幕交界，键盘随指针切换。沿原路移回或按 Esc 返回。"
+                         ? "按切屏键切换，Esc 返回。使用 Windows 鼠标时，可在 Windows 端开启「边缘切换」。"
                          : "两端升级并在同一局域网连接后，可共享键鼠、系统声音和设备状态。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }

@@ -6,7 +6,7 @@
 
 <p align="center">用独立窗口监控 Mac、测试性能、分析空间，在菜单栏管理本地推理服务和心狐应用。</p>
 
-<p align="center"><strong>v5.2.5</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust / Go</p>
+<p align="center"><strong>v5.2.8</strong> · Apple Silicon · macOS 26+ · Swift 6 / C++ / Rust / Go</p>
 
 **这里是个人版。** [通用公开预览版](https://github.com/Kiriusss/xinhu-manager/tree/public) 可直接用于系统监控、性能测试与空间分析，各项应用集成均按需开启。两条分支单独编号，安装包和偏好互相独立。
 
@@ -32,7 +32,9 @@
 
 在「小功能 → 剪贴板同步」发起配对，Windows 端输入 Mac 显示的 IPv4 地址，两端核对相同的六位数字。曾配对的设备升级后自动重连。
 
-在两端开启「双向跨屏」，选好 Windows 显示器和 Mac 所在的方位，在 Mac 选择与它相邻的屏幕。Windows 5.2.6 与 Mac 5.2.5 通过同一局域网连接时，Windows 鼠标可以沿外边缘进入 Mac。按 F8 会直接切到所选 Mac 屏幕中央。沿原边缘移回、再按 F8 或按 Esc 均可返回。保留 Ctrl + 反引号。Windows 心狐设置的「滚轮灵敏度」可选 0.5× 到 6×，默认 2×。Mac 本机鼠标反向进入 Windows 的边缘触发仍有已知问题。
+在两台电脑上开启「双向跨屏」，保持局域网连接。两端 5.2.8 支持只用切屏键往返。按一次，Windows 键鼠切到所选 Mac 屏幕中央。再按一次或按 Esc 返回。Windows 默认使用 F8，也可在「切屏键」里选择 Ctrl + Alt + Shift + F9 或 F13，再把相同快捷键绑定到鼠标侧键。两端保留 Ctrl + 反引号。
+
+Windows 的「键盘与鼠标 → 边缘切换」默认关闭。启用后，使用 Windows 鼠标时可沿相邻边缘进入 Mac 并原路返回。未启用时，移动到屏幕尽头不会触发切屏。Windows 滚轮灵敏度可选 0.5× 到 6×，默认 2×。用 Mac 自己的鼠标反向进入 Windows 仍有已知的触边问题。
 
 Windows 键盘上的 Alt 对应 Mac 的 Command，Win 对应 Option，Ctrl 保持 Control。Alt + Q 发送 ⌘Q。按 Ctrl + Shift + S，松开后框选复制 Mac 截图。两端按配对身份记住开关，锁屏、暂停或断线时停止转发，原设备重新连接后恢复。
 

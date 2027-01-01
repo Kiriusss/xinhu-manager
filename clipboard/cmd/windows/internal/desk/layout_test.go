@@ -234,3 +234,117 @@ func TestNoBounceAfterUnconfirmedWarp(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedEdgeOfferBoundedRetries(t *testing.T) {
+	now := time.Now()
+	var g Gate
+	var offers []int
+	// Stay at the exact same edge for a minute. Each failed Windows
+	// activation has spent 1.2 seconds waiting for focus.
+	for ms := 0; ms <= 60000; ms++ {
+		g.EdgeMotion(Point{3839, 1080})
+		if g.Cross(now.Add(time.Duration(ms)*time.Millisecond), true, true) {
+			offers = append(offers, ms)
+			ms += 1200
+			g.Failed(now.Add(time.Duration(ms) * time.Millisecond))
+		}
+	}
+	if len(offers) != 3 || offers[0] != 50 || offers[1] != 1460 || offers[2] != 3060 {
+		t.Fatalf("offer times with repeated focus failure: %v", offers)
+	}
+	// Leaving the band remains a separate way to retry.
+	g.Cross(now.Add(61*time.Second), false, true)
+	if g.Cross(now.Add(62*time.Second), true, true) || !g.Cross(now.Add(62050*time.Millisecond), true, true) {
+		t.Fatal("new approach blocked")
+	}
+}
+
+func TestFailedEdgeOfferRecovery(t *testing.T) {
+	now := time.Now()
+	var g Gate
+	at := func(ms int) time.Time { return now.Add(time.Duration(ms) * time.Millisecond) }
+	step := func(ms int, safe bool) bool { return g.Cross(at(ms), true, safe) }
+	if step(0, true) || !step(50, true) {
+		t.Fatal("first offer did not start")
+	}
+	g.Failed(at(1250))
+	if step(1409, true) || step(1410, true) || step(1450, false) || step(1451, true) || step(1500, true) || !step(1501, true) {
+		t.Fatal("retry needs backoff and a fresh safe dwell")
+	}
+	// The retry worked. A real return clears the retry budget and
+	// preserves the anti-bounce latch until actual reentry.
+	g.Reset(at(1540))
+	for i := 0; i < 500; i++ {
+		g.EdgeMotion(Point{3839, 1080 + i})
+		if step(1540+i*16, true) {
+			t.Fatal("actual return rearmed by sliding along seam")
+		}
+	}
+}
+
+func TestFailedEdgeOfferMotionRearmsAfterJitter(t *testing.T) {
+	now := time.Now()
+	for _, direction := range []Point{{0, 1}, {0, -1}, {1, 0}, {-1, 0}} {
+		var g Gate
+		step := func(ms, offset int) bool {
+			g.EdgeMotion(Point{-1000 + direction.X*offset, -800 + direction.Y*offset})
+			return g.Cross(now.Add(time.Duration(ms)*time.Millisecond), true, true)
+		}
+		for _, ms := range []int{0, 1000, 2000} {
+			if step(ms, 0) || !step(ms+50, 0) {
+				t.Fatalf("missed attempt at %d", ms)
+			}
+			g.Failed(now.Add(time.Duration(ms+60) * time.Millisecond))
+		}
+		for i := 0; i < 200; i++ {
+			if step(2100+i*16, i%5) {
+				t.Fatal("jitter exhausted the latch")
+			}
+		}
+		if step(5400, 5) || step(5449, 5) || !step(5450, 5) {
+			t.Fatal("motion along seam failed to rearm", direction)
+		}
+		g.Failed(now.Add(5500 * time.Millisecond))
+		if step(5660, 5) || !step(5710, 5) {
+			t.Fatal("new motion did not renew retry budget")
+		}
+	}
+}
+
+func TestOfferAllowsOnlySmallInwardJitter(t *testing.T) {
+	b := Bounds{-1920, -1080, 0, 0}
+	for _, s := range []Side{Right, Left, Top, Bottom} {
+		p := s.Anchor(b, 0.5)
+		for d := 0; d <= 9; d++ {
+			q := p
+			neighbor := b
+			switch s {
+			case Right:
+				q.X -= d
+				neighbor.Left = 0
+				neighbor.Right = 1920
+			case Left:
+				q.X += d
+				neighbor.Left = -3840
+				neighbor.Right = -1920
+			case Top:
+				q.Y += d
+				neighbor.Top = -2160
+				neighbor.Bottom = -1080
+			case Bottom:
+				q.Y -= d
+				neighbor.Top = 0
+				neighbor.Bottom = 1080
+			}
+			_, start := s.Seam(b, nil, q)
+			_, keep := s.StillAtSeam(b, nil, q)
+			_, internal := s.StillAtSeam(b, []Bounds{b, neighbor}, q)
+			if start != (d < 3) || keep != (d < 8) || internal {
+				t.Fatalf("%s distance %d", s, d)
+			}
+		}
+		if _, ok := s.StillAtSeam(b, nil, Point{b.Left, b.Top}); ok {
+			t.Fatal("corner")
+		}
+	}
+}

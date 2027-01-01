@@ -68,7 +68,7 @@ func TestEdgeFocusRetry(t *testing.T) {
 func TestSwitchLandingPacket(t *testing.T) {
 	for _, edge := range []bool{true, false} {
 		h := padControl{pos: 0.28, fromEdge: edge}
-		packet := h.entryPacket(31, "right")
+		packet := h.entryPacket(31, "right", true)
 		if packet["id"] != uint64(31) || packet["edge"] != "right" || packet["pos"] != 0.28 || packet["center"] != !edge {
 			t.Fatalf("unexpected landing %+v", packet)
 		}
@@ -99,12 +99,56 @@ func TestShortcutSupersedesUnfinishedEdgeOnly(t *testing.T) {
 			t.Fatal("wrong cancelled lease")
 		}
 		fresh := h.lease.Open(now)
-		if h.lease.Confirm(id, now, true) || !h.lease.Confirm(fresh, now, true) || h.entryPacket(fresh, "right")["center"] != true {
+		if h.lease.Confirm(id, now, true) || !h.lease.Confirm(fresh, now, true) || h.entryPacket(fresh, "right", true)["center"] != true {
 			t.Fatal("stale confirmation won")
 		}
 		h.phase = padPending
 		if h.canPromote() {
 			t.Fatal("second explicit switch must cancel")
+		}
+	}
+}
+
+func TestMouseDriverShortcuts(t *testing.T) {
+	for _, k := range []quickKey{
+		{"ctrl-alt-shift-f9", "Ctrl+Alt+Shift+F9", 20, 0x4007, 0x78},
+		{"f13", "F13", 19, 0x4000, 0x7c},
+	} {
+		h := padControl{quick: lookupShortcut(k.name), hotkey: true}
+		if h.quick != k || !h.switchKey(k.id) || !h.switchKey(switchHotkey) || h.switchKey(lookupShortcut("f8").id) || !strings.Contains(h.switchHint(), k.label) {
+			t.Fatal(k)
+		}
+	}
+	seen := map[uintptr]bool{switchHotkey: true}
+	for _, k := range quickKeys {
+		if seen[k.id] || k.vk == 0xae || k.vk == 0xaf {
+			t.Fatal("duplicate or volume key", k)
+		}
+		seen[k.id] = true
+	}
+}
+
+func TestManualSwitchKeepsSafetyTimerOnlyWhileActive(t *testing.T) {
+	a := &app{}
+	h := &a.hub
+	for _, edge := range []bool{false, true} {
+		a.prefs.EdgeSwitch = edge
+		for _, sides := range []bool{false, true} {
+			a.prefs.SideChord = sides
+			for _, phase := range []int{padOff, padOffer, padPending, padLive} {
+				h.phase = phase
+				if a.needsControlTimer() != (phase != padOff || edge || sides) {
+					t.Fatal("idle / watchdog timer")
+				}
+				if h.canChangeSwitch() != (phase == padOff) {
+					t.Fatal("gesture change during visit")
+				}
+			}
+		}
+		h.fromEdge = false
+		packet := h.entryPacket(1, "right", edge)
+		if packet["edgeReturn"] != edge || packet["center"] != true {
+			t.Fatal(packet)
 		}
 	}
 }

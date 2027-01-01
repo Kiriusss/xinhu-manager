@@ -74,7 +74,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.6", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.8", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)
@@ -92,8 +92,9 @@ func (a *app) controls() {
 	// accessible control names. All coordinates are 96-dpi logical pixels.
 	head("键盘与鼠标", 46, 167, 150)
 	a.hub.wheelButton = a.control("BUTTON", "", wsTabStop, idWheel, 210, 161, 144, 28, body)
-	a.hub.enable = toggle("双向跨屏", idInput, 36, 199, 168)
-	a.hub.now = button("切换屏幕", idControl, 228, 196, 126)
+	a.hub.enable = toggle("双向跨屏", idInput, 36, 199, 96)
+	a.hub.edgeToggle = toggle("边缘切换", idEdgeSwitch, 141, 199, 96)
+	a.hub.now = button("切换屏幕", idControl, 247, 196, 107)
 	a.hub.screen = button("", idScreen, 36, 236, 182)
 	a.hub.where = button("", idSide, 228, 236, 126)
 	a.hub.guide = label("", 36, 276, 318, 61)
@@ -118,8 +119,8 @@ func (a *app) controls() {
 	a.control("STATIC", "最近复制与隐私", 0, 0, 406, 411, 318, 22, a.font(14, 600))
 	label("历史仅保存在内存中，需同时开启文字和图片。\r\n复制敏感信息前请暂停同步。", 406, 439, 318, 43)
 
-	a.loginToggle = toggle(loginLabel, idLogin, 22, 507, 348)
-	a.hub.shortcutButton = button("", idShortcut, 368, 504, 136)
+	a.loginToggle = toggle(loginLabel, idLogin, 22, 507, 270)
+	a.hub.shortcutButton = button("", idShortcut, 304, 504, 200)
 	button("配置应用", idApps, 516, 504, 105)
 	button("退出程序", idQuit, 633, 504, 105)
 	a.refreshLogin()

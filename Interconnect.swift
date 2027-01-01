@@ -41,7 +41,7 @@ private struct DeskPacket: Decodable {
     let x, y, button, key: Int?
     let down: Bool?
     let edge: DeskEdge?
-    let center: Bool?
+    let center, edgeReturn: Bool?
     let pos: Double?
 }
 
@@ -363,7 +363,10 @@ private struct DeskPreference: Codable {
                 _ = send("return", DeskReply(id: packet.id, pos: position))
                 return
             }
-            let visit = DeskCrossing(id: packet.id, screen: screen, edge: edge, position: position, centered: packet.center == true, at: now, device: input)
+            // Older senders always expected to be able to return at the seam.
+            let visit = DeskCrossing(id: packet.id, screen: screen, edge: edge, position: position,
+                                     centered: packet.center == true, edgeReturn: packet.edgeReturn ?? true,
+                                     at: now, device: input)
             crossing = visit
             guard visit.enter(), send("accept", DeskReply(id: packet.id)) else {
                 finishInput(message: "跨屏连接失败，已返回。")
@@ -391,7 +394,15 @@ private struct DeskPreference: Codable {
                 return
             }
             if kind == "move" {
-                if !visit.move(dx, dy, speed: min(2, max(0.5, speed)), at: now) { DeskTrace.state("mac-return-edge"); finishInput() }
+                switch visit.move(dx, dy, speed: min(2, max(0.5, speed)), at: now) {
+                case .moved: break
+                case .returnAtEdge:
+                    DeskTrace.state("mac-return-edge")
+                    finishInput()
+                case .failed:
+                    DeskTrace.state("mac-move-failed")
+                    finishInput(message: "无法移动指针，已返回。")
+                }
                 return
             }
             ok = visit.scroll(dx, dy)
