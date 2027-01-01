@@ -9,7 +9,7 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '5.2.13'
+VERSION = '5.2.15'
 ARCH = {'x64': ('x64', 0x8664), 'arm64': ('Arm64', 0xaa64)}
 RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'
 META = r'Software\XinhuClipboard\Installer'
@@ -127,6 +127,9 @@ def edit(stage, template):
         ('Expected', 51, 'ExpectedLogin', COMMAND),
         ('SelectLogin', 51, 'LoginKey', RUN),
         ('OpenClient', 210, 'Client', '--open'),
+        # Deferred, synchronous per-user cleanup, no elevation. A missing task must
+        # never block uninstall. Keep the task across major upgrades.
+        ('RemoveLoginTask', 1106, 'Client', '--remove-login-task'),
     ]:
         insert('CustomAction', dict(Action=action, Type=typ, Source=source, Target=target))
     for action, cond, seq in [
@@ -139,6 +142,8 @@ def edit(stage, template):
         insert('InstallUISequence', dict(Action=action, Condition=cond, Sequence=seq))
     for action, cond, seq in [('Location', '1', 1010), ('Expected', '1', 1020), ('SelectLogin', OWN_OR_FRESH, 1030)]:
         insert('InstallExecuteSequence', dict(Action=action, Condition=cond, Sequence=seq))
+    insert('InstallExecuteSequence', dict(Action='RemoveLoginTask',
+        Condition='Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE', Sequence=3450))
     run('msibuild', msi, *dialogs(stage), *[x for stmt in statements for x in ['-q', stmt]], cwd=stage)
 
 
@@ -171,6 +176,10 @@ def verify(msi, stage, arch):
     actions = rows('CustomAction')
     check(actions['SelectLogin']['Target'] == RUN and actions['Expected']['Target'] == COMMAND, 'login action')
     seq = rows('InstallExecuteSequence')
+    check(actions['RemoveLoginTask']['Type'] == '1106' and actions['RemoveLoginTask']['Source'] == 'Client'
+          and actions['RemoveLoginTask']['Target'] == '--remove-login-task'
+          and 'NOT UPGRADINGPRODUCTCODE' in seq['RemoveLoginTask']['Condition']
+          and int(seq['RemoveLoginTask']['Sequence']) < int(seq['RemoveFiles']['Sequence']), 'logon task cleanup')
     check(seq['SelectLogin']['Condition'] == OWN_OR_FRESH, 'honor opt-out and foreign entries')
     order = [int(seq[k]['Sequence']) for k in ['AppSearch','CostFinalize','Expected','SelectLogin','InstallInitialize',
                                               'RemoveExistingProducts','RemoveRegistryValues','InstallFiles','WriteRegistryValues','InstallFinalize']]

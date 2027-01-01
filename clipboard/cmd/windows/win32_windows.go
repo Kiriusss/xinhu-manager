@@ -32,13 +32,17 @@ func str(s string) *uint16 {
 
 var kernel = syscall.NewLazyDLL("kernel32.dll")
 
-func systemDLL(name string) *syscall.LazyDLL {
+func systemPath(name string) string {
 	var buf [32768]uint16
 	n, _, _ := kernel.NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if n == 0 || n >= uintptr(len(buf)) {
 		panic("system directory unavailable")
 	}
-	return syscall.NewLazyDLL(syscall.UTF16ToString(buf[:n]) + "\\" + name)
+	return syscall.UTF16ToString(buf[:n]) + "\\" + name
+}
+
+func systemDLL(name string) *syscall.LazyDLL {
+	return syscall.NewLazyDLL(systemPath(name))
 }
 
 var (
@@ -202,9 +206,14 @@ func (a *app) refreshTray() {
 		user.NewProc("SetTimer").Call(a.hwnd, 1, 5000, 0)
 	} else {
 		user.NewProc("KillTimer").Call(a.hwnd, 1)
+		if a.awaitingTray {
+			a.awaitingTray = false
+			visible(a.hwnd, false)
+		}
 	}
 }
 func (a *app) open() {
+	a.awaitingTray = false
 	showWindow.Call(a.hwnd, 9)
 	user.NewProc("SetForegroundWindow").Call(a.hwnd)
 	if a.canPair() {
@@ -273,6 +282,7 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		return r
 	case wmActivate:
 		if w&0xffff != 0 {
+			a.awaitingTray = false
 			a.returnInput(true)
 			a.refreshLogin()
 		}

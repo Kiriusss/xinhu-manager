@@ -76,6 +76,14 @@ func loginSetting(want *bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// An explicit per-user migration replaces Run. Never fall back to a
+	// second startup entry when the task is disabled or cannot be read.
+	if task, err := loginTask(cmd); err != nil || task != "" {
+		if err != nil {
+			return false, err
+		}
+		return taskSetting(task, exe, want)
+	}
 	var key syscall.Handle
 	access := uint32(syscall.KEY_QUERY_VALUE)
 	if want != nil {

@@ -39,7 +39,7 @@ type app struct {
 	root                                                            context.Context
 	instance, hwnd, taskbarMsg, trayIcon                            uintptr
 	dpi                                                             int
-	inTray                                                          bool
+	inTray, awaitingTray                                            bool
 	status, details, address, pair, code, confirm                   uintptr
 	pause, forget, textToggle, imageToggle, fileToggle, loginToggle uintptr
 
@@ -74,7 +74,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.13", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.15", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)
@@ -124,7 +124,8 @@ func (a *app) controls() {
 	a.hub.shortcutButton = button("", idShortcut, 304, 504, 200)
 	button("配置应用", idApps, 516, 504, 105)
 	button("退出程序", idQuit, 633, 504, 105)
-	a.refreshLogin()
+	// WM_ACTIVATE refreshes the login checkbox when settings are opened.
+	// The logon path must not wait for the Task Scheduler query.
 	a.initHub()
 }
 
@@ -479,6 +480,7 @@ func run(background bool) {
 	} else if !a.inTray {
 		// Explorer may still be starting. Keep a minimized taskbar entry
 		// without taking focus if tray registration fails.
+		a.awaitingTray = true
 		showWindow.Call(a.hwnd, 7)
 	}
 	a.loop()
@@ -489,6 +491,14 @@ func run(background bool) {
 func main() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// The per-user MSI calls this only during a full uninstall. Do not
+	// open the UI or arbitrate the running instance for maintenance.
+	if len(os.Args) == 2 && os.Args[1] == "--remove-login-task" {
+		if err := removeLoginTask(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	background := startup.Background(os.Args[1:])
 	mutex, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(str(`Local\Xinhu.Clipboard.Owner.1`))))
 	if mutex == 0 {

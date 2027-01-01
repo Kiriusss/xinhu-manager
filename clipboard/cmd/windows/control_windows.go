@@ -15,6 +15,8 @@ const (
 	switchHotkey = 13
 	controlTimer = 14
 	padSize      = 8
+	wsExLayered  = 0x00080000
+	lwaAlpha     = 0x02
 )
 
 const (
@@ -61,11 +63,17 @@ func (a *app) initPad() {
 		return
 	}
 	h := &a.hub
-	// A visible tool window with normal foreground focus. No keyboard listener
-	// is registered outside this window, even in automatic edge mode.
-	h.pad, _, _ = createWindow.Call(0x88, uintptr(unsafe.Pointer(wc.name)), uintptr(unsafe.Pointer(str("心狐互联 · 双向跨屏"))),
+	// The pad still needs normal foreground focus. Only show it on a switch.
+	h.pad, _, _ = createWindow.Call(0x88|wsExLayered, uintptr(unsafe.Pointer(wc.name)), uintptr(unsafe.Pointer(str("心狐互联 · 双向跨屏"))),
 		0x80000000, 0, 0, a.px(padSize), a.px(padSize), 0, 0, a.instance, 0)
 	if h.pad == 0 {
+		return
+	}
+	// Apply the smallest nonzero opacity before the first show. Zero alpha
+	// or WS_EX_TRANSPARENT would pass mouse events to the window underneath.
+	if ok, _, _ := user.NewProc("SetLayeredWindowAttributes").Call(h.pad, 0, 1, lwaAlpha); ok == 0 {
+		user.NewProc("DestroyWindow").Call(h.pad)
+		h.pad = 0
 		return
 	}
 	// Only the controller uses physical keys. The destination uses its own IME.
@@ -202,8 +210,7 @@ func (a *app) offerControl(restore desk.Point, pos float64, fromEdge bool) {
 		return
 	}
 	h.prior, _, _ = foreground.Call()
-	// A small solid marker is the only foreground window. There are no
-	// text prompts, click-through layers or child HWNDs to eat wheel events.
+	// Keep the full hit target under the pointer for hover and wheel routing.
 	box := b.Marker(desk.Side(a.prefs.Edge).Anchor(b, pos), int(a.px(padSize)))
 	// Never send anything until Windows grants focus. If the initial
 	// request fails, actual mouse messages on the marker let us retry.

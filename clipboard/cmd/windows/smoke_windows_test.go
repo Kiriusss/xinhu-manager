@@ -52,6 +52,21 @@ func TestNativeHubUI(t *testing.T) {
 			t.Fatal("missing or prematurely visible control")
 		}
 	}
+	// Verify the real pad before it is ever shown, without claiming focus.
+	var alpha byte
+	var flags uint32
+	ok, _, err := user.NewProc("GetLayeredWindowAttributes").Call(h.pad, 0, uintptr(unsafe.Pointer(&alpha)), uintptr(unsafe.Pointer(&flags)))
+	if ok == 0 {
+		t.Fatalf("cannot read pad opacity: %v", err)
+	}
+	if flags != lwaAlpha || alpha != 1 {
+		t.Fatalf("unexpected pad opacity: flags=%#x alpha=%d", flags, alpha)
+	}
+	const wsExTransparent, wsExNoActivate = 0x20, 0x08000000
+	style, _, _ := user.NewProc("GetWindowLongW").Call(h.pad, ^uintptr(19)) // GWL_EXSTYLE
+	if style&(wsExLayered|wsExTransparent|wsExNoActivate) != wsExLayered {
+		t.Fatalf("pad must support activation and mouse hit testing: style=%#x", style)
+	}
 	a.renderHub(false)
 	for _, window := range []uintptr{h.enable, h.now, h.shot, h.monitor, h.audio, h.historyButton, h.action} {
 		enabled, _, _ := user.NewProc("IsWindowEnabled").Call(window)
@@ -82,8 +97,14 @@ func TestNativeHubUI(t *testing.T) {
 		}
 	}
 	// Direct calls to the hidden window procedure, never OS injection.
-	for _, message := range []uintptr{0x100, 0x101, 0x201, 0x202, 0x20a} {
+	for _, message := range []uintptr{0x100, 0x101, 0x201, 0x202} {
 		send.Call(h.pad, message, 'A', 0)
+	}
+	for _, message := range []uintptr{0x20a, 0x20e} {
+		send.Call(h.pad, message, 120<<16, 0) // one vertical or horizontal wheel tick
+	}
+	if visible, _, _ := user.NewProc("IsWindowVisible").Call(h.pad); visible != 0 {
+		t.Fatal("idle pad became visible")
 	}
 	if len(a.commands) != 0 || h.phase != padOff || h.pressed['A'] {
 		t.Fatal("hidden pad forwarded input")
