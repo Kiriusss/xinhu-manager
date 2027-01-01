@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"syscall"
@@ -105,8 +106,37 @@ func TestLocalMediaInterrupt(t *testing.T) {
 	a.local.key.Key(time.Now(), 1, true)
 	a.local.steps = 3
 	a.local.pending.Count = 2
+	ctx, cancel := context.WithCancel(context.Background())
+	a.local.route = &mediaRoute{cancel: cancel}
 	a.cancelMediaKey()
-	if a.local.key.Held() || a.local.steps != 0 || a.local.pending.Count != 0 {
+	if a.local.key.Held() || a.local.steps != 0 || a.local.pending.Count != 0 || a.local.route != nil || ctx.Err() == nil {
 		t.Fatal("pending input survived reset")
+	}
+}
+
+func TestLocalMediaSystemFallback(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		matched bool
+		wait    time.Duration
+		want    uintptr
+	}{
+		{true, 20 * time.Millisecond, 0},
+		{false, 20 * time.Millisecond, 14},
+		{false, time.Second, 0},
+	} {
+		r := &mediaRoute{cmd: 14, window: 42, at: now, cancel: func() {}, done: make(chan bool, 1)}
+		m := localMedia{route: r}
+		if cmd, _ := m.systemFallback(now); cmd != 0 || m.route != r {
+			t.Fatal("did not wait for the session lookup")
+		}
+		r.done <- tt.matched
+		cmd, window := m.systemFallback(now.Add(tt.wait))
+		if cmd != tt.want || (cmd != 0 && window != r.window) || m.route != nil {
+			t.Fatalf("unexpected fallback for %+v: %d, %d", tt, cmd, window)
+		}
+		if cmd, _ := m.systemFallback(now); cmd != 0 {
+			t.Fatal("gesture was replayed")
+		}
 	}
 }

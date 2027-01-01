@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"xinhu/clipboard/cmd/windows/internal/desk"
+	"xinhu/clipboard/winmedia"
 )
 
 const (
@@ -29,6 +31,21 @@ type localMedia struct {
 	pending                                        desk.MediaTap
 	at                                             time.Time
 	steps                                          int
+	route                                          *mediaRoute
+}
+
+type mediaRoute struct {
+	cmd, window uintptr
+	at          time.Time
+	cancel      context.CancelFunc
+	done        chan bool
+}
+
+func (m *localMedia) cancelRoute() {
+	if m.route != nil {
+		m.route.cancel()
+		m.route = nil
+	}
 }
 
 var (
@@ -72,6 +89,7 @@ func (a *app) startMediaKey() string {
 
 func (a *app) cancelMediaKey() {
 	m := &a.local
+	m.cancelRoute()
 	if m.wheelHook != 0 {
 		dropMediaHook.Call(m.wheelHook)
 		m.wheelHook = 0
@@ -98,7 +116,7 @@ func (a *app) stopMediaKey() {
 func (a *app) toggleMediaKey() {
 	p := a.prefs
 	if a.local.keyHook == 0 {
-		if dialog(a.hwnd, "启用本机媒体侧键？\r\n\r\n请将鼠标下侧键绑定为 Scroll Lock。键盘上的同名按键也会被占用。\r\n\r\n单击播放或暂停，双击下一首，三击上一首。按住滚轮调音量。识别到游戏时只调音量。", 0x124) != 6 {
+		if dialog(a.hwnd, "启用本机媒体侧键？\r\n\r\n请将鼠标下侧键绑定为 Scroll Lock。键盘上的同名按键也会被占用。\r\n\r\n单击播放或暂停，双击下一首，三击上一首。优先控制已开启 SMTC 的网易云音乐，否则跟随 Windows 当前播放器。\r\n\r\n按住并滚动调节系统音量。识别到游戏时只调音量。", 0x124) != 6 {
 			return
 		}
 		if why := a.startMediaKey(); why != "" {
@@ -196,14 +214,51 @@ func mediaTapCommand(n int) uintptr {
 	return 0
 }
 
+// Resolve the player off the hook/UI thread. The worker only sees immutable
+// values. Each gesture owns its own reply channel so a late result cannot
+// reach the system player after a screen switch, lock or newer gesture.
+func (a *app) startMediaRoute(cmd, window uintptr, at time.Time) {
+	a.local.cancelRoute()
+	ctx, cancel := context.WithDeadline(context.Background(), at.Add(time.Second))
+	r := &mediaRoute{cmd: cmd, window: window, at: at, cancel: cancel, done: make(chan bool, 1)}
+	a.local.route = r
+	hwnd := a.hwnd
+	go func() {
+		defer cancel()
+		matched := winmedia.ControlCloudMusic(ctx, cmd, func() bool { return mediaDesktop(window) })
+		r.done <- matched
+		post.Call(hwnd, wmLocalMedia, 0, 0)
+	}()
+}
+
+func (m *localMedia) systemFallback(now time.Time) (cmd, window uintptr) {
+	r := m.route
+	if r == nil {
+		return 0, 0
+	}
+	select {
+	case matched := <-r.done:
+		m.cancelRoute()
+		if !matched && now.Sub(r.at) < time.Second {
+			return r.cmd, r.window
+		}
+	default:
+	}
+	return 0, 0
+}
+
 // WM_LOCALMEDIA is only a wakeup. Command ids never come from the message
-// or the paired computer. Let Windows route controls to its current player.
+// or the paired computer. Volume always stays on the system output.
 func (a *app) dispatchMediaKey() {
 	m := &a.local
 	tap, at, steps := m.pending, m.at, m.steps
 	m.pending, m.steps = desk.MediaTap{}, 0
 	if !a.mediaKeyReady() {
+		m.cancelRoute()
 		return
+	}
+	if cmd, window := m.systemFallback(time.Now()); cmd != 0 && mediaDesktop(window) && a.mediaKeyReady() {
+		defProc.Call(a.hwnd, 0x319, a.hwnd, cmd<<16)
 	}
 	if steps != 0 {
 		cmd := uintptr(10) // APPCOMMAND_VOLUME_UP
@@ -215,6 +270,6 @@ func (a *app) dispatchMediaKey() {
 		}
 	}
 	if cmd := mediaTapCommand(tap.Count); cmd != 0 && time.Since(at) < time.Second && mediaDesktop(tap.Window) && a.mediaKeyReady() {
-		defProc.Call(a.hwnd, 0x319, a.hwnd, cmd<<16)
+		a.startMediaRoute(cmd, tap.Window, at)
 	}
 }
