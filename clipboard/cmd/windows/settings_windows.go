@@ -18,6 +18,7 @@ const (
 type preferences struct {
 	EdgeSwitch   bool   `json:"edgeSwitch,omitempty"`
 	SideChord    bool   `json:"sideChord,omitempty"`
+	MotionHz     int    `json:"motionHz,omitempty"`
 	WheelPercent int    `json:"wheelPercent,omitempty"`
 	Shortcut     string `json:"shortcut,omitempty"`
 	DuplexPair   string `json:"duplexPair,omitempty"`

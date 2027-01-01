@@ -45,7 +45,7 @@ func TestNativeHubUI(t *testing.T) {
 	if len(h.screens) < 1 || len(h.layout) != len(h.screens) {
 		t.Fatal("display enumeration")
 	}
-	for _, window := range []uintptr{a.hwnd, h.pad, h.enable, h.now, h.wheelButton, h.shortcutButton, h.shot, h.monitor, h.audio, h.screen, h.where, h.historyButton, h.cancelFile, h.action} {
+	for _, window := range []uintptr{a.hwnd, h.pad, h.enable, h.now, h.rateButton, h.wheelButton, h.shortcutButton, h.shot, h.monitor, h.audio, h.screen, h.where, h.historyButton, h.cancelFile, h.action} {
 		exists, _, _ := user.NewProc("IsWindow").Call(window)
 		visible, _, _ := user.NewProc("IsWindowVisible").Call(window)
 		if exists == 0 || visible != 0 {
@@ -64,6 +64,14 @@ func TestNativeHubUI(t *testing.T) {
 	a.board = &relay.Board{}
 	a.hub.sessionsOK = true // exercise controls even on a noninteractive test station
 	a.renderHub(false)
+	if input(h.rateButton) != "上限 125 Hz" {
+		t.Fatal("legacy peer limit")
+	}
+	a.state.FastMotion = true
+	a.renderHub(false)
+	if input(h.rateButton) != "上限 500 Hz" {
+		t.Fatal("current peer default")
+	}
 	if a.canControl() || checked(h.enable) || h.caps.Any() {
 		t.Fatal("implicit permission")
 	}

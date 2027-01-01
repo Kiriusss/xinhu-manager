@@ -93,7 +93,7 @@ func (a *activation) openBridge(c *tls.Conn) (*tls.Conn, error) {
 	var side *tls.Conn
 	if raw != nil {
 		raw.SetDeadline(deadline)
-		cfg := a.protocolConfig([]string{"xinhu-input/1"})
+		cfg := a.protocolConfig([]string{motionProtocol, "xinhu-input/1"})
 		if a.server {
 			side = tls.Server(raw, cfg)
 		} else {
@@ -167,60 +167,153 @@ func validBridge(fromMac bool, kind string, b []byte) bool {
 	return len(b) <= 4096 && b[0] == '{' && json.Valid(b)
 }
 
-func (a *activation) runBridge(ctx context.Context, cancel context.CancelFunc, side *tls.Conn, id string) {
+// Reserved frame types exist only inside an authenticated v2 side channel.
+// Neither is an IPC command that can be supplied by the UI.
+const (
+	motionState   = "@xy"
+	motionReceipt = "@ok"
+	motionTurn    = "@turn"
+)
+
+type bridgeFrame struct {
+	kind string
+	data []byte
+}
+
+func readBridge(ctx context.Context, side *tls.Conn, frames chan<- bridgeFrame) {
+	defer close(frames)
+	for {
+		var head [3]byte
+		side.SetReadDeadline(time.Now().Add(6 * time.Second))
+		if _, err := io.ReadFull(side, head[:]); err != nil {
+			return
+		}
+		n, k := int(binary.BigEndian.Uint16(head[1:])), int(head[0])
+		if k == 0 && n == 0 {
+			continue
+		}
+		if k < 1 || k > 16 || n < 1 || n > 16384 {
+			return
+		}
+		raw := make([]byte, n+k)
+		if _, err := io.ReadFull(side, raw); err != nil {
+			return
+		}
+		select {
+		case frames <- bridgeFrame{string(raw[:k]), raw[k:]}:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func writeBridge(side *tls.Conn, kind string, data []byte) bool {
+	packet := make([]byte, 3, 3+len(kind)+len(data))
+	packet[0] = byte(len(kind))
+	binary.BigEndian.PutUint16(packet[1:], uint16(len(data)))
+	packet = append(packet, kind...)
+	packet = append(packet, data...)
+	side.SetWriteDeadline(time.Now().Add(700 * time.Millisecond))
+	_, err := side.Write(packet)
+	return err == nil
+}
+
+func (a *activation) runBridge(ctx context.Context, cancel context.CancelFunc, side *tls.Conn, lane *motionLane, id string) {
 	defer cancel()
+	fast := side.ConnectionState().NegotiatedProtocol == motionProtocol
+	// Receipts stay on the TLS stream. They confirm UDP delivery without
+	// requiring Windows to accept inbound datagrams or waiting per packet.
+	receipts := make(chan []byte, 1)
 	go func() {
 		defer cancel()
-		for {
-			var head [3]byte
-			side.SetReadDeadline(time.Now().Add(6 * time.Second))
-			if _, err := io.ReadFull(side, head[:]); err != nil {
-				return
-			}
-			n, k := int(binary.BigEndian.Uint16(head[1:])), int(head[0])
-			if k == 0 && n == 0 {
-				continue
-			}
-			if k < 1 || k > 16 || n < 1 || n > 16384 {
-				return
-			}
-			raw := make([]byte, n+k)
-			if _, err := io.ReadFull(side, raw); err != nil {
-				return
-			}
-			kind, b := string(raw[:k]), raw[k:]
-			if !validBridge(!a.server, kind, b) {
-				return
-			}
-			select {
-			case a.events <- Event{Event: "bridge", Kind: kind, Data: b, Session: id}:
-			case <-ctx.Done():
-				return
-			}
-		}
+		a.receiveBridge(ctx, side, lane, id, fast, receipts)
 	}()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	tail := time.NewTimer(time.Hour)
+	tail.Stop()
+	defer tail.Stop()
+	var tx motionTx
+	flush := func() bool {
+		if !tx.pending() {
+			return true
+		}
+		tail.Stop()
+		b := tx.checkpoint(time.Now())
+		return writeBridge(side, motionState, b[:])
+	}
 	for {
-		var packet []byte
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			packet = []byte{0, 0, 0}
+			if !writeBridge(side, "", nil) {
+				return
+			}
+		case b := <-receipts:
+			if a.server {
+				if !writeBridge(side, motionReceipt, b) {
+					return
+				}
+			} else {
+				tx.ack(b, time.Now())
+			}
+		case <-tail.C:
+			if !flush() {
+				return
+			}
 		case cmd := <-a.interactive:
 			if cmd.Session != id {
 				continue
 			}
-			packet = make([]byte, 3, 3+len(cmd.Kind)+len(cmd.Data))
-			packet[0] = byte(len(cmd.Kind))
-			binary.BigEndian.PutUint16(packet[1:], uint16(len(cmd.Data)))
-			packet = append(packet, cmd.Kind...)
-			packet = append(packet, cmd.Data...)
-		}
-		side.SetWriteDeadline(time.Now().Add(700 * time.Millisecond))
-		if _, err := side.Write(packet); err != nil {
-			return
+			if fast && !a.server {
+				if cmd.Kind == "enter" {
+					tx = motionTx{offset: offset{visit: motionVisit(cmd.Data)}}
+				}
+				if tx.visit != 0 {
+					if cmd.Kind == "move" {
+						before := tx.offset
+						if !tx.advance(cmd.Data) {
+							return
+						}
+						if tx.dir.turned(tx.x-before.x, tx.y-before.y) {
+							b := before.bytes()
+							if !writeBridge(side, motionTurn, b[:]) {
+								return
+							}
+							tx.reliable, tx.lastCheck = before.seq, time.Now()
+							tx.fence++
+						}
+						// Collapse a queued burst into the next cumulative snapshot.
+						// A button/key boundary always forces an immediate flush.
+						if len(a.interactive) > 0 && time.Since(tx.lastCheck) < checkpointPeriod {
+							tail.Reset(lastMotionDelay)
+							continue
+						}
+						if tx.needsCheckpoint(time.Now(), lane) {
+							if !flush() {
+								return
+							}
+						} else {
+							tail.Reset(lastMotionDelay)
+						}
+						continue
+					}
+					if motionFence(cmd.Kind) || cmd.Kind == "leave" {
+						if !flush() {
+							return
+						}
+						tx.fence++
+						tx.dir = direction{}
+						if cmd.Kind == "leave" {
+							tx = motionTx{}
+						}
+					}
+				}
+			}
+			if !writeBridge(side, cmd.Kind, cmd.Data) {
+				return
+			}
 		}
 	}
 }

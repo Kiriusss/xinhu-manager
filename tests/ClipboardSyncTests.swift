@@ -103,6 +103,63 @@ import AppKit
         }
     }
 
+    @MainActor static func controlBacklog() async {
+        func event(_ kind: String, _ text: String, _ session: String = "live") -> ClipEvent {
+            ClipEvent(event: "bridge", status: nil, code: nil, session: session, address: nil, message: nil,
+                      kind: kind, data: Data(text.utf8), imageID: nil, imageReceipts: nil, bridge: nil,
+                      pairID: nil, historyID: nil)
+        }
+        func move(_ x: Int, _ y: Int, id: Int = 1, session: String = "live") -> ClipEvent {
+            event("move", #"{"id":\#(id),"x":\#(x),"y":\#(y)}"#, session)
+        }
+        // Simulate a busy main thread. A stalled reader must time out
+        // instead of deadlocking a regression test on the bounded queue.
+        func burst(_ input: [ClipEvent], expect: [ClipEvent]) async {
+            var events: [ClipEvent] = []
+            let deliver: @MainActor @Sendable (ClipEvent?) -> Void = { events.append($0!) }
+            let enqueued = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                var control = ControlDelivery()
+                for event in input { control.submit(event, deliver: deliver) }
+                enqueued.signal()
+            }
+            precondition(enqueued.wait(timeout: .now() + 2) == .success)
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            precondition(events.count == expect.count)
+            for (got, wanted) in zip(events, expect) {
+                precondition(got.kind == wanted.kind && got.session == wanted.session && got.data == wanted.data)
+            }
+        }
+        let step = move(2, -3)
+        await burst(Array(repeating: step, count: 1000), expect: [move(2000, -3000)])
+        for kind in ["key", "button", "scroll", "hold", "leave", "enter", "pcm", "rmove", "stats"] {
+            let fence = event(kind, "{}")
+            await burst([step, step, fence, step, move(-3, 4)], expect: [move(4, -6), fence, step, move(-3, 4)])
+        }
+        let turns = [move(-30, 0), move(30, 0), move(0, -20), move(0, 20)]
+        await burst(turns, expect: [move(-30, 0), move(30, -20), move(0, 20)])
+        let separate = [step, move(1, 1, id: 2), move(1, 1, id: 2, session: "other"), step]
+        await burst(separate, expect: separate)
+        let limits = [move(65535, 0), step, event("move", "{}"), step, move(-65536, 0), step,
+                      event("move", #"{"id":1,"x":2,"y":3,"edge":1}"#), step]
+        await burst(limits, expect: limits)
+        var control = ControlDelivery()
+        var received = 0
+        for _ in 0..<2 {
+            control.submit(step) { packet in
+                precondition(packet?.data == step.data)
+                received += 1
+            }
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        precondition(received == 2)
+        print("PASS 1,000 queued moves coalesced, input barriers, session and visit changes, malformed and overflow isolation, no idle holdback")
+    }
+
     @MainActor static func main() async throws {
         let binary = URL(fileURLWithPath:CommandLine.arguments[0])
         let config = binary.deletingLastPathComponent().appending(path:"fixture-pair")
@@ -110,6 +167,7 @@ import AppKit
             try peer(config)
             return
         }
+        await controlBacklog()
         let board = NSPasteboard.withUniqueName()
         let suite = "XinhuClipboardTests-" + UUID().uuidString
         let store = UserDefaults(suiteName:suite)!

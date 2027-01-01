@@ -32,6 +32,7 @@ const (
 	idShortcut
 	idWheel
 	idEdgeSwitch
+	idMotionRate
 
 	wmMedia     = 0x8003
 	wmDropFiles = 0x233
@@ -172,6 +173,8 @@ func (a *app) renderHub(hideHint bool) {
 	check(h.edgeToggle, a.prefs.EdgeSwitch)
 	enable(h.edgeToggle, canChange)
 	enable(h.shortcutButton, canChange)
+	text(h.rateButton, fmt.Sprintf("上限 %d Hz", desk.MotionRate(a.prefs.MotionHz, !ready || a.state.FastMotion)))
+	enable(h.rateButton, canChange)
 	text(h.wheelButton, "滚轮灵敏度　"+wheelLabel(a.prefs.WheelPercent))
 	enable(h.wheelButton, canChange)
 	enable(h.screen, len(h.screens) > 1)
@@ -226,6 +229,8 @@ func (a *app) hubAction(id uintptr) bool {
 			a.syncControl()
 		}
 		a.render()
+	case idMotionRate:
+		a.chooseMotionRate()
 	case idWheel:
 		a.chooseWheel()
 	case idShortcut:

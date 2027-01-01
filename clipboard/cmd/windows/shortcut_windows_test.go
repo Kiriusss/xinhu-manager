@@ -147,7 +147,7 @@ func TestManualSwitchKeepsSafetyTimerOnlyWhileActive(t *testing.T) {
 		}
 		h.fromEdge = false
 		packet := h.entryPacket(1, "right", edge)
-		if packet["edgeReturn"] != edge || packet["center"] != true {
+		if packet["edgeReturn"] != edge || packet["center"] != true || packet["motion"] != true {
 			t.Fatal(packet)
 		}
 	}

@@ -47,3 +47,48 @@ func TestAbsoluteMotionRebase(t *testing.T) {
 		}
 	}
 }
+
+func TestMotionRates(t *testing.T) {
+	for _, hz := range []int{0, -1, 999, 1001, 125, 250, 500, 1000} {
+		if MotionRate(hz, false) != 125 {
+			t.Fatal("legacy rate", hz)
+		}
+		want := 500
+		if hz == 125 || hz == 250 || hz == 1000 {
+			want = hz
+		}
+		if MotionRate(hz, true) != want {
+			t.Fatal("invalid rate", hz)
+		}
+	}
+}
+
+func TestLargeMotionCarryAndFraction(t *testing.T) {
+	var m Motion
+	var total Point
+	m.Add(0, -9010, 4007, Bounds{}, Bounds{})
+	var pieces int
+	for m.Ready(144) {
+		d := m.Take(144)
+		if d.X < -2048 || d.X > 2048 || d.Y < -2048 || d.Y > 2048 || pieces > 4 {
+			t.Fatal("unbounded motion", d)
+		}
+		pieces++
+		total.X += d.X
+		total.Y += d.Y
+	}
+	if pieces != 3 || total != (Point{-6006, 2671}) || m.Take(144) != (Point{}) {
+		t.Fatal(total, pieces)
+	}
+	m.Add(0, -1, 1, Bounds{}, Bounds{})
+	if !m.Ready(144) || m.Take(144) != (Point{-1, 1}) {
+		t.Fatal("lost fractional carry")
+	}
+	m.Add(0, 2147483647, -2147483648, Bounds{}, Bounds{})
+	for range 32 {
+		m.Take(96)
+	}
+	if m.Ready(96) {
+		t.Fatal("malformed report scheduled excess movement")
+	}
+}

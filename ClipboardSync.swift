@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Synchronization
 
 private struct ClipCommand: Encodable, Sendable {
     let op: String
@@ -13,15 +14,84 @@ private struct ClipCommand: Encodable, Sendable {
     var historyID: UInt64?
 }
 
-private struct ClipEvent: Decodable, Sendable {
+struct ClipEvent: Decodable, Sendable {
     let event: String
     let status, code, session, address, message, kind: String?
-    let data: Data?
+    var data: Data?
     let imageID: UInt64?
     let imageReceipts: Bool?
     let bridge: Bool?
     let pairID: String?
     let historyID: UInt64?
+}
+
+// A single control socket reader submits events in wire order. Only an
+// undelivered tail move can change. An idle main queue receives the first
+// event immediately, with no timer, extra JSON pass or frame delay.
+struct ControlDelivery {
+    private final class PendingMove: Sendable {
+        let session: String
+        private let pending: Mutex<Data?>
+
+        init(session: String, data: Data) {
+            self.session = session
+            self.pending = Mutex(data)
+        }
+
+        // Only the original, exact movement format is eligible. Leave
+        // malformed, extended and over-limit packets to receiveInput.
+        private static func motion(_ data: Data) -> (id: Int, x: Int, y: Int)? {
+            guard data.count <= 256,
+                  let fields = try? JSONDecoder().decode([String: Int].self, from: data),
+                  fields.count == 3, let id = fields["id"], id > 0,
+                  let x = fields["x"], let y = fields["y"],
+                  (-65535...65535).contains(x), (-65535...65535).contains(y) else { return nil }
+            return (id, x, y)
+        }
+
+        func merge(_ data: Data) -> Bool {
+            pending.withLock { current in
+                guard let bytes = current, let a = Self.motion(bytes), let b = Self.motion(data),
+                      a.id == b.id else { return false }
+                // Clamping at a display edge is not linear. Never merge
+                // across a reversal, even when its net movement is zero.
+                guard a.x * b.x >= 0, a.y * b.y >= 0 else { return false }
+                let x = a.x + b.x, y = a.y + b.y
+                guard (-65535...65535).contains(x), (-65535...65535).contains(y) else { return false }
+                current = Data(#"{"id":\#(a.id),"x":\#(x),"y":\#(y)}"#.utf8)
+                return true
+            }
+        }
+
+        func take() -> Data? {
+            pending.withLock { current in
+                defer { current = nil }
+                return current
+            }
+        }
+    }
+
+    private var tail: PendingMove?
+    private let slots = DispatchSemaphore(value: 8)
+
+    mutating func submit(_ event: ClipEvent, deliver: @escaping @MainActor @Sendable (ClipEvent?) -> Void) {
+        if event.event == "bridge", event.kind == "move", let session = event.session,
+           !session.isEmpty, let data = event.data {
+            if let tail, tail.session == session, tail.merge(data) { return }
+            tail = PendingMove(session: session, data: data)
+        } else {
+            // Every other message is an ordering barrier, including hold,
+            // keys, button transitions, scroll, audio and reverse input.
+            tail = nil
+        }
+        slots.wait()
+        DispatchQueue.main.async { [tail, slots] in
+            defer { slots.signal() }
+            var next = event
+            if let tail { next.data = tail.take() }
+            deliver(next)
+        }
+    }
 }
 
 // The helper owns the sockets and credentials, never the system pasteboard.
@@ -63,6 +133,7 @@ private final class ClipboardChannel {
             defer { if !fast { DispatchQueue.main.async { deliver(nil) } } }
             // Keep the number of queued images bounded even while the main thread is busy.
             let slots = DispatchSemaphore(value: 1)
+            var control = ControlDelivery()
             let decoder = JSONDecoder()
             var buffer = [UInt8](repeating: 0, count: 65536)
             var line = Data()
@@ -75,8 +146,12 @@ private final class ClipboardChannel {
                 while let end = chunk.firstIndex(of: 10) {
                     line.append(contentsOf: chunk[..<end])
                     guard line.count <= lineLimit, let event = try? decoder.decode(ClipEvent.self, from: line) else { return }
-                    slots.wait()
-                    DispatchQueue.main.async { deliver(event); slots.signal() }
+                    if fast {
+                        control.submit(event, deliver: deliver)
+                    } else {
+                        slots.wait()
+                        DispatchQueue.main.async { deliver(event); slots.signal() }
+                    }
                     line.removeAll(keepingCapacity: false)
                     chunk = chunk[(end + 1)...]
                 }

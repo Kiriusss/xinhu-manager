@@ -26,6 +26,7 @@ type Clip struct {
 
 type Event struct {
 	PairID        string `json:"pairID,omitempty"`
+	FastMotion    bool   `json:"fastMotion,omitempty"`
 	Bridge        bool   `json:"bridge,omitempty"`
 	HistoryID     uint64 `json:"historyID,omitempty"`
 	ImageID       uint64 `json:"imageID,omitempty"`
@@ -108,11 +109,18 @@ type activation struct {
 	until           time.Time // nonzero only during first pairing
 }
 
+type inputBacklog struct {
+	dst      chan<- Command
+	cmd      Command
+	deadline <-chan time.Time
+}
+
 func (n *node) run(ctx context.Context, commands <-chan Command, emit func(Event)) {
 	var active *activation
 	var events <-chan Event
 	var current Event
 	var history clipHistory
+	var backlog inputBacklog
 	stop := func() {
 		if active != nil {
 			active.cancel()
@@ -121,14 +129,30 @@ func (n *node) run(ctx context.Context, commands <-chan Command, emit func(Event
 			events = nil
 		}
 		current = Event{}
+		backlog = inputBacklog{}
 		history.reset()
 	}
 	defer stop()
 	for {
+		input := commands
+		if backlog.dst != nil {
+			input = nil
+		}
 		select {
+		case backlog.dst <- backlog.cmd:
+			backlog = inputBacklog{}
+		case <-backlog.deadline:
+			// A stalled writer must not allow a later click to overtake a
+			// lost move. Reject this session until the transport reconnects.
+			current.Bridge = false
+			select {
+			case active.overload <- backlog.cmd.Session:
+			default:
+			}
+			backlog = inputBacklog{}
 		case <-ctx.Done():
 			return
-		case c, ok := <-commands:
+		case c, ok := <-input:
 			if !ok || ctx.Err() != nil {
 				return
 			}
@@ -198,13 +222,11 @@ func (n *node) run(ctx context.Context, commands <-chan Command, emit func(Event
 					select {
 					case active.interactive <- c:
 					default:
-						// Never block the UI. If a key transition cannot be delivered,
-						// invalidate the session and release all held buttons on both ends.
-						if c.Kind != "move" && c.Kind != "pcm" && c.Kind != "stats" {
-							select {
-							case active.overload <- c.Session:
-							default:
-							}
+						// Pause command intake but keep draining peer events.
+						// Raw movement accumulates on the UI instead of
+						// disappearing before the sender can count it.
+						if c.Kind != "pcm" && c.Kind != "stats" {
+							backlog = inputBacklog{active.interactive, c, time.After(120 * time.Millisecond)}
 						}
 					}
 				}
@@ -244,6 +266,7 @@ func (n *node) run(ctx context.Context, commands <-chan Command, emit func(Event
 			if ev.Event == "state" {
 				if ev.Session != current.Session || ev.Status != "connected" {
 					history.reset()
+					backlog = inputBacklog{}
 				}
 				current = ev
 			} else if ev.Event == "clip" && ev.Session == current.Session {

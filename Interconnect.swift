@@ -464,6 +464,7 @@ private struct DeskPreference: Codable {
     func receive(kind: String, data: Data) {
         guard connected else { return }
         switch kind {
+        case "motionReady": DeskTrace.state("motion-udp-confirmed")
         case "caps":
             guard data.count <= 1024, let next = try? decoder.decode(DeskCapabilities.self, from: data) else { return }
             if next.edge != caps.edge { endVisits() }

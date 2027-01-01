@@ -21,9 +21,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>5.2.8</string>
+	<string>5.2.9</string>
 	<key>CFBundleVersion</key>
-	<string>30</string>
+	<string>31</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>与已配对的 Windows 设备通过局域网或 Tailscale 同步剪贴板、文件、键鼠和音频。</string>
 	<key>NSPasteboardUsageDescription</key>

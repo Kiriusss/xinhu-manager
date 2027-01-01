@@ -33,6 +33,7 @@ type padControl struct {
 	selected                           int
 	allowed, hotkey, choosing          bool
 	shortcutButton, wheelButton        uintptr
+	rateButton                         uintptr
 	wheel                              desk.WheelScale
 	quick                              quickKey
 	gate                               desk.Gate
@@ -43,7 +44,7 @@ type padControl struct {
 	pos                                float64
 	restore                            desk.Point
 	pointer                            pointerSession
-	offered, motionAt, returned        time.Time
+	offered, returned                  time.Time
 	pressed                            [256]bool
 	buttons                            [5]bool
 	pasteSeq                           uint32
@@ -308,7 +309,7 @@ func (a *app) beginControl() {
 // Only an explicit switch requests a centered landing. Prior peers ignore
 // the optional field and keep their default edge location.
 func (h *padControl) entryPacket(id uint64, edge string, edgeSwitch bool) map[string]any {
-	return map[string]any{"id": id, "edge": edge, "pos": h.pos, "center": !h.fromEdge, "edgeReturn": edgeSwitch}
+	return map[string]any{"id": id, "edge": edge, "pos": h.pos, "center": !h.fromEdge, "edgeReturn": edgeSwitch, "motion": true}
 }
 
 func (a *app) controlReply(kind string, data []byte) {
@@ -357,7 +358,7 @@ func (a *app) controlReply(kind string, data []byte) {
 		a.render()
 		return
 	}
-	h.phase, h.motionAt = padLive, time.Time{}
+	h.phase = padLive
 	user.NewProc("SetCursor").Call(0)
 	if !a.inputActive() {
 		return
@@ -498,8 +499,9 @@ func (a *app) tickControl() {
 		if !a.inputActive() {
 			return
 		}
-		a.pointerMotion(now)
-		a.tryPaste(now)
+		if a.pointerMotion(now, false) {
+			a.tryPaste(now)
+		}
 	}
 }
 
@@ -566,7 +568,7 @@ func (a *app) padKey(w, l uintptr, down bool) {
 		a.leaveControl(nil)
 		return
 	}
-	if !a.inputActive() {
+	if !a.inputActive() || !a.pointerMotion(time.Now(), true) {
 		return
 	}
 	key := desk.VirtualKey(w, l)
@@ -602,16 +604,10 @@ func (a *app) padKey(w, l uintptr, down bool) {
 }
 
 func (a *app) padMouse(m, w uintptr) {
-	if !a.inputActive() {
+	if !a.inputActive() || !a.pointerMotion(time.Now(), true) {
 		return
 	}
 	h := &a.hub
-	// Drain coalesced motion before clicking or scrolling.
-	h.motionAt = time.Time{}
-	a.pointerMotion(time.Now())
-	if h.phase != padLive {
-		return
-	}
 	a.cancelPaste()
 	if x, y, wheel := desk.Wheel(m, w); wheel {
 		remaining := h.wheel.Apply(x, y, a.prefs.WheelPercent)

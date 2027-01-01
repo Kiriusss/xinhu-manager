@@ -74,7 +74,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.8", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.9", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)
@@ -90,8 +90,9 @@ func (a *app) controls() {
 
 	// Each feature area retains native tab stops, keyboard navigation and
 	// accessible control names. All coordinates are 96-dpi logical pixels.
-	head("键盘与鼠标", 46, 167, 150)
-	a.hub.wheelButton = a.control("BUTTON", "", wsTabStop, idWheel, 210, 161, 144, 28, body)
+	head("键鼠跨屏", 46, 167, 82)
+	a.hub.rateButton = a.control("BUTTON", "", wsTabStop, idMotionRate, 132, 161, 94, 28, small)
+	a.hub.wheelButton = a.control("BUTTON", "", wsTabStop, idWheel, 232, 161, 122, 28, small)
 	a.hub.enable = toggle("双向跨屏", idInput, 36, 199, 96)
 	a.hub.edgeToggle = toggle("边缘切换", idEdgeSwitch, 141, 199, 96)
 	a.hub.now = button("切换屏幕", idControl, 247, 196, 107)

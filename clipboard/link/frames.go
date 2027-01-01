@@ -162,6 +162,7 @@ func (a *activation) sync(conn *tls.Conn, v2, v3, peerFiles bool) error {
 	rand.Read(nonce[:])
 	id := hex.EncodeToString(nonce[:])
 	var side *tls.Conn
+	var lane *motionLane
 	if strings.HasSuffix(conn.ConnectionState().NegotiatedProtocol, "/4") {
 		var err error
 		side, err = a.openBridge(conn)
@@ -170,13 +171,22 @@ func (a *activation) sync(conn *tls.Conn, v2, v3, peerFiles bool) error {
 		}
 		if side != nil {
 			defer side.NetConn().Close()
+			if side.ConnectionState().NegotiatedProtocol == motionProtocol {
+				side.SetDeadline(time.Now().Add(2400 * time.Millisecond))
+				lane, err = openDatagram(side, a.server)
+				side.SetDeadline(time.Time{})
+				if err != nil {
+					return err
+				}
+				defer lane.close()
+			}
 		}
 	}
-	a.notify(Event{Event: "state", Status: "connected", Address: peer(conn), Message: "已连接", Session: id, PairID: a.pairID(), ImageReceipts: v3, Bridge: side != nil})
+	a.notify(Event{Event: "state", Status: "connected", Address: peer(conn), Message: "已连接", Session: id, PairID: a.pairID(), ImageReceipts: v3, Bridge: side != nil, FastMotion: side != nil && side.ConnectionState().NegotiatedProtocol == motionProtocol})
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
 	if side != nil {
-		go a.runBridge(ctx, cancel, side, id)
+		go a.runBridge(ctx, cancel, side, lane, id)
 	}
 	incoming, writes := make(chan frame), make(chan frame)
 	go func() {

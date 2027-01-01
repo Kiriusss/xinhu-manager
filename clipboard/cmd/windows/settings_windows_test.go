@@ -23,6 +23,7 @@ func TestLocalPreferencesAndPairing(t *testing.T) {
 	}
 	p.SideChord = true
 	p.EdgeSwitch = true
+	p.MotionHz = 250
 	p.WheelPercent = 150
 	p.Shortcut = "f13"
 	p.Paused = true

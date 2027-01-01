@@ -5,6 +5,7 @@ import (
 	"unsafe"
 
 	"xinhu/clipboard/cmd/windows/internal/desk"
+	"xinhu/clipboard/link"
 )
 
 // RAWINPUTHEADER followed by RAWMOUSE. Buttons and wheel remain on the
@@ -61,6 +62,9 @@ type pointerSession struct {
 	desktop, primary desk.Bounds
 	pinned           bool
 	motion           desk.Motion
+	lastSent         time.Time
+	wake             *time.Timer
+	wakePending      bool
 }
 
 // Never borrow another program's confinement. The only prior state accepted
@@ -103,6 +107,9 @@ func (p *pointerSession) ownsPin() bool {
 // Return whether restoring our saved point is still appropriate. If the
 // foreground has acquired a different clip, never move its pointer.
 func (p *pointerSession) stop() bool {
+	if p.wake != nil {
+		p.wake.Stop()
+	}
 	if p.device == nil {
 		return false
 	}
@@ -133,18 +140,75 @@ func (a *app) relativeMouse(handle uintptr) {
 	}
 	p := &h.pointer
 	p.motion.Add(report.flags, report.dx, report.dy, p.primary, p.desktop)
-	a.pointerMotion(time.Now())
+	a.pointerMotion(time.Now(), false)
 }
 
-func (a *app) pointerMotion(now time.Time) {
-	h := &a.hub
-	if h.phase != padLive || now.Sub(h.motionAt) < 8*time.Millisecond {
+const wmMotionDue = 0x8005
+
+// The only off-thread action is a wakeup carrying the lease identity. All
+// state, foreground checks, movement and button ordering stay on the UI thread.
+// This single-shot timer is armed only when a whole point is waiting. It
+// makes the last movement independent of the slower control watchdog tick.
+func (p *pointerSession) schedule(hwnd uintptr, lease uint64, delay time.Duration) {
+	if p.wakePending {
 		return
 	}
-	d := h.pointer.motion.Take(a.dpi)
-	if d.X != 0 || d.Y != 0 {
-		h.motionAt = now
-		a.cancelPaste()
-		a.deliverInput("move", map[string]any{"x": d.X, "y": d.Y})
+	p.wakePending = true
+	if p.wake == nil {
+		p.wake = time.AfterFunc(delay, func() { post.Call(hwnd, wmMotionDue, uintptr(lease), 0) })
+	} else {
+		p.wake.Reset(delay)
 	}
+}
+
+func (a *app) motionDue(lease uint64) {
+	h := &a.hub
+	if h.phase != padLive || !h.pointer.wakePending || h.lease.ID() != lease {
+		return
+	}
+	h.pointer.wakePending = false
+	if h.pointer.motion.Ready(a.dpi) && a.inputActive() {
+		a.pointerMotion(time.Now(), false)
+	}
+}
+
+// Called after inputActive on the GUI thread. Clicks, scrolls and keys form
+// an ordering boundary. Deliver all earlier movement before that boundary.
+func (a *app) pointerMotion(now time.Time, flush bool) bool {
+	h := &a.hub
+	if h.phase != padLive {
+		return false
+	}
+	p := &h.pointer
+	if !p.motion.Ready(a.dpi) {
+		return true
+	}
+	a.cancelPaste()
+	id := h.lease.ID()
+	interval := time.Second / time.Duration(desk.MotionRate(a.prefs.MotionHz, a.state.FastMotion))
+	if !flush {
+		// If the sender is catching up, accumulate in place. Keep command
+		// queue capacity available for key releases and the heartbeat.
+		delay := interval - now.Sub(p.lastSent)
+		if len(a.commands) >= 4 {
+			delay = interval
+		}
+		if delay > 0 {
+			p.schedule(a.hwnd, id, delay)
+			return true
+		}
+	}
+	for p.motion.Ready(a.dpi) {
+		d := p.motion.Take(a.dpi)
+		if !a.bridge("move", link.MoveJSON(id, int64(d.X), int64(d.Y))) {
+			a.leaveControl(nil)
+			return false
+		}
+		p.lastSent = now
+		if !flush && p.motion.Ready(a.dpi) {
+			p.schedule(a.hwnd, id, interval)
+			break
+		}
+	}
+	return true
 }

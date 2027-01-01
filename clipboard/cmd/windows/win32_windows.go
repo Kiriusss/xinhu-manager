@@ -311,6 +311,8 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		a.drop(w)
 	case wmMedia:
 		a.finishMedia()
+	case wmMotionDue:
+		a.motionDue(uint64(w))
 	case wmSideAction:
 		a.dispatchSides(time.Now())
 	case wmHotKey:
