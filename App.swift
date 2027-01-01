@@ -442,7 +442,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var summary = """
         心狐管理  ·  CPU \(n(d.usage.cpuPercent))%   内存 \(n(d.usage.usedGiB)) GiB
         ↑ \(speedText(d.usage.networkTxBps))   ↓ \(speedText(d.usage.networkRxBps))
-        P  PSVR \(n(d.sensors.psvrWatts)) W   G  GPU \(n(d.gpuW)) W
+        CPU 功耗 \(BarSnapshot.watts(d.cpuW))   GPU 功耗 \(BarSnapshot.watts(d.gpuW))
         \(ctl.modelTitle)  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules)
         """
         if !crossingDot.isHidden { summary += "\n键鼠跨屏中" }

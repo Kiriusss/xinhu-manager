@@ -59,6 +59,9 @@ private struct DeskPreference: Codable {
     var enabled = false
     var confirmed = false
     var manualSecureInput: Bool? // Missing on pre-5.2.13 pairs. Never infer from duplex.
+    // One normalized landing per display, local to this authenticated pair.
+    // Optional so older grants decode without prompting for consent again.
+    var cursorPositions: [String: CGPoint]?
     var display: CGDirectDisplayID = 0
     var dwellMS = 90
 }
@@ -282,8 +285,8 @@ private struct DeskPreference: Codable {
         finishInput()
     }
 
-    private func updateGate(_ visit: DeskCrossing, protected: Bool, local: Bool = false, now: TimeInterval) -> Bool {
-        guard visit.updateGate(protected: protected, local: local, at: now) else { return true }
+    private func updateGate(_ visit: DeskCrossing, protected: Bool, now: TimeInterval) -> Bool {
+        guard visit.updateGate(protected: protected, at: now) else { return true }
         if !authPaused {
             authPaused = true
             inputStatus = protected && !visit.manual
@@ -345,6 +348,20 @@ private struct DeskPreference: Codable {
     private func finishInput(reply: Bool = true, message: String = "") {
         guard let visit = crossing else { return }
         crossing = nil
+        if active {
+            // A leave can arrive before the next timer or pointer packet.
+            visit.syncLocalPointer()
+            if visit.shortcut && !authPaused {
+                let screen = visit.screen
+                let saved = screen.relativePoint(visit.point)
+                if preference.cursorPositions?[screen.cursorKey] != saved {
+                    var positions = preference.cursorPositions ?? [:]
+                    positions[screen.cursorKey] = saved
+                    preference.cursorPositions = positions
+                    savePreference()
+                }
+            }
+        }
         if authPaused {
             authPaused = false
             nextPermissionCheck = 0
@@ -363,19 +380,9 @@ private struct DeskPreference: Codable {
             finishInput(message: "连接超时，已释放全部按键。")
             return false
         }
-        // With manual switching, yield locally without throwing away the
-        // visit. The usual idle barrier waits for both keyboards to settle.
-        let takenOver = !visit.holdVisit && visit.awaitingLocalAuthentication
-            ? visit.localPointer != input.pointerActivity
-            : visit.localActivity != input.activity
-        if takenOver {
-            if visit.holdVisit {
-                return updateGate(visit, protected: input.secure, local: true, now: now)
-            }
-            DeskTrace.state("mac-local-takeover")
-            finishInput()
-            return false
-        }
+        // Both physical keyboards can be used throughout a visit. A native
+        // pointer move changes the origin of the next Windows delta or click.
+        if !authPaused { visit.syncLocalPointer() }
         return true
     }
 
@@ -415,9 +422,11 @@ private struct DeskPreference: Codable {
             guard packet.id > lastID else { return }
             lastID = packet.id
             // An edge offer must never acquire a manual secure-input grant.
-            let manual = manualAvailable && packet.center == true
+            // The wire name "center" denotes a shortcut, not a coordinate.
+            let shortcut = packet.center == true
+            let manual = manualAvailable && shortcut
             guard crossing == nil, !sending.controlling, caps.ready, allowed, input.trusted, input.consoleActive,
-                  packet.center == true || caps.edgeSwitch != false, !input.secure || manual,
+                  shortcut || caps.edgeSwitch != false, !input.secure || manual,
                   let edge = packet.edge, edge == caps.edge,
                   let position = packet.pos, (0...1).contains(position),
                   let screen = input.displays.first(where: { $0.id == screenID }) else {
@@ -433,10 +442,9 @@ private struct DeskPreference: Codable {
             }
             // Older senders always expected to be able to return at the seam.
             let visit = DeskCrossing(id: packet.id, screen: screen, edge: edge, position: position,
-                                     centered: packet.center == true,
+                                     shortcut: shortcut, savedPoint: preference.cursorPositions?[screen.cursorKey],
                                      edgeReturn: caps.edgeSwitch != false && (packet.edgeReturn ?? true),
-                                     manual: manual, holdVisit: caps.securePause == true && caps.edgeSwitch == false,
-                                     at: now, device: input)
+                                     manual: manual, at: now, device: input)
             crossing = visit
             guard visit.enter(), send("accept", DeskReply(id: packet.id)) else {
                 finishInput(message: "跨屏连接失败，已返回。")
@@ -444,7 +452,7 @@ private struct DeskPreference: Codable {
             }
             active = true
             if manual { DeskTrace.state("mac-accepted-manual") }
-            else if packet.center == true { DeskTrace.state("mac-accepted-center") }
+            else if shortcut { DeskTrace.state("mac-accepted-shortcut") }
             else { DeskTrace.state("mac-accepted") }
             inputStatus = ""
             return

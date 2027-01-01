@@ -14,7 +14,11 @@ import AppKit
         return true
     }
     var selectionShortcut: DeskSelectionShortcut? = .standard
-    var activity: UInt64 = 0
+    var cursorLocation: CGPoint?
+    func moveLocally(_ point: CGPoint) {
+        cursorLocation = point
+        pointerActivity += 1
+    }
     var displays = [
         DeskDisplay(id: 1, name: "5K", bounds: CGRect(x: 0, y: 0, width: 2560, height: 1440)),
         DeskDisplay(id: 2, name: "Left", bounds: CGRect(x: -1920, y: -400, width: 1920, height: 1080))
@@ -137,7 +141,7 @@ import AppKit
         precondition(sent.last!.0 == "alive" && reply["gate"] as? Int == 1 && reply["id"] as? Int == 1)
         hold(1, 1)
         for _ in 0..<20 {
-            desk.activity += 1
+            desk.moveLocally(CGPoint(x: 345, y: 245))
             move(1, 500, 4)
             key(1, 0x41, true)
             receive("button", ["id":1, "button":0, "down":false])
@@ -171,9 +175,10 @@ import AppKit
         precondition(desk.events.count == before)
         move(1, 10, 0)
         guard case .move(_, 10, 0, drag: nil) = desk.events.last!.0, desk.events.last!.1.isEmpty else { fatalError() }
-        desk.activity += 1
+        desk.moveLocally(CGPoint(x: 345, y: 245))
         service.checkDeadlines()
-        precondition(!service.active)
+        precondition(service.active && !service.authPaused)
+        receive("leave", ["id":1])
         for id in 2...11 {
             desk.trusted = true
             desk.secure = false
@@ -188,7 +193,11 @@ import AppKit
             case 3: now += 0.51; service.checkDeadlines()
             case 4: desk.trusted = false; service.checkDeadlines()
             case 5: service.enableInput(false)
-            case 6: desk.pointerActivity += 1; service.checkDeadlines()
+            case 6:
+                desk.pointerActivity += 1
+                service.checkDeadlines()
+                precondition(service.active && service.authPaused)
+                receive("leave", ["id":id])
             case 7: caps()
             case 8: for _ in 0..<6 { hold(id, after: 0.2) }
             case 9: canSend = false; hold(id); canSend = true
@@ -197,14 +206,16 @@ import AppKit
                 desk.secure = false
                 service.checkDeadlines()
                 hold(id, after: 0.25)
-                desk.activity += 1
+                desk.moveLocally(CGPoint(x: 345, y: 245))
                 hold(id, 2)
+                precondition(service.active && !service.authPaused)
+                receive("leave", ["id":id])
             default: service.disconnect()
             }
             precondition(!service.active && !service.authPaused && !desk.activated)
         }
         precondition(desk.activations == desk.deactivations)
-        print("PASS protected input, repeated prompts, stale ACKs, idle barrier, local takeover, exit and watchdog")
+        print("PASS protected input, repeated prompts, stale ACKs, idle barrier, shared pointer, exit and watchdog")
     }
 
     func manualInput() {
@@ -278,18 +289,15 @@ import AppKit
         hold(2,1,after:0.25)
         hold(2,2)
         precondition(service.active && !service.authPaused && desk.manual)
-        // Local activity must yield without exiting or leaking a stale input.
-        desk.activity += 1
+        // Native activity alone must never stop a live visit or start a gate.
+        desk.moveLocally(CGPoint(x: 345, y: 245))
         let count = desk.events.count
         move(2, 45, 50)
-        precondition(service.authPaused && service.active && desk.events.count == count)
-        hold(2,3)
-        hold(2,3,after:0.25)
-        hold(2,4)
-        precondition(!service.authPaused && service.active)
+        precondition(!service.authPaused && service.active && desk.events.count == count+1)
+        guard case .move(CGPoint(x: 390, y: 295), 45, 50, nil) = desk.events.last!.0 else { fatalError() }
         key(2,0x1B,true)
         key(2,0x1B,false)
-        precondition(desk.events.count == count+2 && desk.events.last!.1.isEmpty)
+        precondition(desk.events.count == count+3 && desk.events.last!.1.isEmpty)
         desk.consoleActive = false
         service.checkDeadlines()
         precondition(!service.allowed && !service.active && !s.enabled)
@@ -428,10 +436,11 @@ import AppKit
               case .key(55, false, _) = desk.events.last!.0 else { fatalError() }
         precondition(!service.active && service.allowed && desk.events.last!.1.isEmpty)
         enter(4)
-        desk.activity += 1
+        desk.moveLocally(CGPoint(x: 345, y: 245))
         let count = desk.events.count
         key(4, 0x42, true)
-        precondition(!service.active && service.allowed && desk.events.count == count)
+        precondition(service.active && service.allowed && desk.events.count == count + 1)
+        receive("leave", ["id":4])
         enter(5)
         desk.secure = true
         key(5, 0x42, true)
@@ -476,7 +485,7 @@ import AppKit
         service.checkDeadlines()
         precondition(service.allowed)
         service.disconnect()
-        print("PASS two-sided opt-in, key remaps and repeats, drag, scroll, release, stale packets, heartbeat, local takeover")
+        print("PASS two-sided opt-in, key remaps and repeats, drag, scroll, release, stale packets, heartbeat, shared pointer")
     }
     func windowsShortcuts() {
         connect()
@@ -605,10 +614,11 @@ import AppKit
             if !service.allowed { service.enableInput(true) }
             receive("enter", ["id":id, "edge":side.rawValue, "pos":0.5, "center":true])
             guard case let .move(p, _, _, _) = desk.events.last!.0 else { fatalError() }
-            precondition(service.active && p == CGPoint(x:b.midX, y:b.midY))
+            let expected = CGPoint(x: b.midX - CGFloat(12 * index), y: b.midY - CGFloat(14 * index))
+            precondition(service.active && abs(p.x - expected.x) < 0.001 && abs(p.y - expected.y) < 0.001)
             move(id, -12, -14)
             guard case let .move(q, _, _, _) = desk.events.last!.0 else { fatalError() }
-            precondition(q == CGPoint(x:b.midX - 12, y:b.midY - 14))
+            precondition(abs(q.x - expected.x + 12) < 0.001 && abs(q.y - expected.y + 14) < 0.001)
             receive("leave", ["id":id])
             precondition(!service.active)
         }
@@ -624,8 +634,96 @@ import AppKit
         move(5, -1, 0)
         precondition(!service.active)
         service.disconnect()
-        print("PASS centered shortcut on each side, tangential motion, drag and immediate local return")
+        print("PASS remembered shortcut on each side, tangential motion, drag and immediate local return")
     }
+    func rememberedCursor() {
+        let a = String(repeating: "1", count: 64), b = String(repeating: "2", count: 64)
+        func start(_ id: Int, _ test: DeskTest) {
+            test.receive("enter", ["id":id, "edge":"right", "center":true, "edgeReturn":false, "pos":0.5])
+        }
+        func at(_ x: CGFloat, _ y: CGFloat, _ test: DeskTest) {
+            guard case let .move(p, _, _, _) = test.desk.events.last!.0 else { fatalError() }
+            precondition(test.service.active && !test.service.authPaused && abs(x - p.x) < 0.001 && abs(y - p.y) < 0.001)
+        }
+        desk.displays[0] = DeskDisplay(id:1, name:"First", bounds:CGRect(x:0, y:0, width:1001, height:801), uuid:"main")
+        connect(a)
+        caps()
+        service.enableInput(true)
+        desk.cursorLocation = CGPoint(x:100,y:200)
+        start(1,self)
+        at(100,200,self)
+        key(1,0xA4,true)
+        let sentBefore = sent.count
+        for tick in 1...1000 {
+            desk.moveLocally(CGPoint(x:tick % 800, y:100))
+            move(1,1,-1)
+            at(CGFloat(tick % 800 + 1),99,self)
+        }
+        precondition(sent.count == sentBefore && desk.events.last!.1.contains(.maskCommand))
+        key(1,0xA4,false)
+        desk.moveLocally(CGPoint(x:450,y:300))
+        receive("button", ["id":1, "button":0, "down":true])
+        guard case .button(CGPoint(x:450,y:300), 0, true, 1) = desk.events.last!.0 else { fatalError() }
+        desk.moveLocally(CGPoint(x:600,y:320))
+        move(1,5,4)
+        guard case .move(CGPoint(x:605,y:324),5,4,0) = desk.events.last!.0 else { fatalError() }
+        receive("button", ["id":1, "button":0, "down":false])
+        desk.moveLocally(CGPoint(x:620,y:360))
+        receive("scroll", ["id":1,"x":0,"y":120])
+        guard case .scroll(CGPoint(x:620,y:360),0,40) = desk.events.last!.0 else { fatalError() }
+        desk.moveLocally(CGPoint(x:-20,y:100))
+        let count = desk.events.count
+        receive("button", ["id":1, "button":0, "down":true])
+        receive("button", ["id":1, "button":0, "down":false])
+        receive("scroll", ["id":1,"x":0,"y":120])
+        precondition(service.active && desk.events.count == count)
+        move(1,1,0)
+        at(621,360,self)
+        // Leave arrives without a final move/hold. The newest local point wins.
+        desk.moveLocally(CGPoint(x:750,y:200))
+        receive("leave", ["id":1])
+        desk.cursorLocation = CGPoint(x:42,y:11)
+        start(2,self)
+        at(750,200,self)
+        desk.failNextMove = true
+        move(2,150,50)
+        precondition(!service.active)
+        start(3,self)
+        at(750,200,self)
+        service.selectScreen(2)
+        start(4,self)
+        at(-960,140,self)
+        move(4,100,80)
+        service.disconnect()
+
+        let next = DeskTest(defaults:defaults)
+        next.desk.displays[0] = DeskDisplay(id:55, name:"New name", bounds:CGRect(x:120,y:-900,width:2001,height:1601), uuid:"main")
+        next.connect(a)
+        next.caps()
+        start(1,next)
+        at(-860,220,next)
+        next.service.selectScreen(55)
+        start(2,next)
+        at(1620,-500,next)
+        next.service.disconnect()
+        next.connect(b)
+        next.caps()
+        next.service.enableInput(true)
+        start(1,next)
+        at(1120.5,-99.5,next)
+        next.service.disconnect()
+        next.connect(a)
+        next.caps()
+        next.service.forgetPair()
+        next.connect(a)
+        next.caps()
+        next.service.enableInput(true)
+        start(1,next)
+        at(1120.5,-99.5,next)
+        next.service.disconnect()
+        print("PASS paired per-display position, first entry, local motion/click/wheel/drag, outside display, failed move, resize, reconnect and forget")
+    }
+
     func optionalEdgeReturn() {
         connect()
         service.selectScreen(2)
@@ -641,6 +739,8 @@ import AppKit
             case .top: (0, 4000, CGPoint(x:b.midX, y:b.maxY - 1))
             case .bottom: (0, -4000, CGPoint(x:b.midX, y:b.minY))
             }
+            // Pin each case to an independent initial landing for the edge check.
+            desk.moveLocally(CGPoint(x: b.midX, y: b.midY))
             // The full display is immediately available, even during the usual guard.
             move(id, dx, dy)
             guard case let .move(p, _, _, nil) = desk.events.last!.0 else { fatalError() }
@@ -659,7 +759,11 @@ import AppKit
                 precondition(service.active)
                 receive("leave", ["id":id])
             case 1: receive("leave", ["id":id])
-            case 2: desk.activity += 1; service.checkDeadlines()
+            case 2:
+                desk.moveLocally(CGPoint(x: -100, y: 245))
+                service.checkDeadlines()
+                precondition(service.active && !service.authPaused)
+                receive("leave", ["id":id])
             default: now += 0.51; service.checkDeadlines()
             }
             precondition(!service.active && service.allowed && !desk.activated)
@@ -679,7 +783,7 @@ import AppKit
         move(7, -100, 0)
         precondition(!service.active && sent.last!.0 == "return" && reply["id"] as! Int == 7)
         service.disconnect()
-        print("PASS per-visit edge opt-out, clamped dragging, Esc, leave, takeover, timeout, failed movement and legacy return")
+        print("PASS per-visit edge opt-out, clamped dragging, Esc, leave, native movement, timeout, failed movement and legacy return")
     }
     func geometry() {
         connect()
@@ -957,8 +1061,11 @@ import AppKit
         s.tick()
         precondition(pad.handler == nil && service.active)
         key(1, 0x41, true)
-        desk.activity += 1
+        desk.moveLocally(CGPoint(x: 345, y: 245))
         service.checkDeadlines()
+        guard case .key(0, true, _) = desk.events.last!.0 else { fatalError() }
+        precondition(service.active && !service.authPaused)
+        receive("leave", ["id":1])
         guard case .key(0, false, _) = desk.events.last!.0 else { fatalError() }
         precondition(!service.active && service.allowed && s.enabled)
         now += 0.7
@@ -1115,6 +1222,7 @@ import AppKit
         defer { defaults.removePersistentDomain(forName: suite) }
         DeskTest(defaults: defaults).duplex()
         DeskTest(defaults: defaults).manualInput()
+        DeskTest(defaults: defaults).rememberedCursor()
         tests.quartz()
     }
 }

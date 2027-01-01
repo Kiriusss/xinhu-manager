@@ -7,12 +7,19 @@ enum Strip: Int, CaseIterable {
         switch self {
         case .compact: "仅 CPU 与内存条"
         case .network: "上下行网速"
-        case .power: "PSVR 与 GPU 功耗"
-        case .full: "网速与功耗"
+        case .power: "CPU 与 GPU 功耗"
+        case .full: "网速与 CPU、GPU 功耗"
         case .model: "解码与内存"
         }
     }
-    var width: CGFloat { self == .compact ? 16 : (self == .full ? 80 : 42) }
+    var width: CGFloat {
+        switch self {
+        case .compact: 16
+        case .network, .model: 42
+        case .power: 72
+        case .full: 110
+        }
+    }
 }
 func speedText(_ bytes: Double?, compact: Bool = false) -> String {
     guard var n = bytes, n.isFinite, n >= 0 else { return "—" }
@@ -27,6 +34,12 @@ struct BarSnapshot: Equatable {
     let strip: Strip
     let cpu, ram: Int
     let lines: [String]
+
+    static func watts(_ value: Double?) -> String {
+        guard let value, value.isFinite, value >= 0 else { return "—" }
+        return String(format: value < 99.95 ? "%.1fW" : "%.0fW", value)
+    }
+
     init(_ model: Monitor) {
         let e = model.engine
         let d = model.data
@@ -34,20 +47,26 @@ struct BarSnapshot: Equatable {
         strip = model.strip
         cpu = Int(((u.cpuPercent ?? 0) * 0.15).rounded())
         ram = Int((15 * (u.usedGiB ?? 0) / max(u.totalGiB ?? 1, 1)).rounded())
-        func power(_ x: Double?) -> String { x.map { String(format: $0 < 99.95 ? "%.1f" : "%.0f", $0) } ?? "–" }
         let net = ["↑" + speedText(u.networkTxBps, compact: true), "↓" + speedText(u.networkRxBps, compact: true)]
-        let watts = ["P " + power(d.sensors.psvrWatts), "G " + power(d.gpuW)]
+        let power = ["CPU " + Self.watts(d.cpuW), "GPU " + Self.watts(d.gpuW)]
         switch strip {
         case .compact: lines = []
         case .network: lines = net
-        case .power: lines = watts
-        case .full: lines = net + watts
-        case .model: lines = ["T " + (e.tps.map { String(format: "%.0f", $0) } ?? "–"), "M " + power(e.engineGiB)]
+        case .power: lines = power
+        case .full: lines = net + power
+        case .model:
+            let memory = e.engineGiB.map { String(format: $0 < 99.95 ? "%.1f" : "%.0f", $0) } ?? "–"
+            lines = ["T " + (e.tps.map { String(format: "%.0f", $0) } ?? "–"), "M " + memory]
         }
     }
     // Keep the click target steady while fitting wide readings such as ↑999M.
     func textScale(at index: Int, wordWidth: CGFloat) -> CGFloat {
-        let available: CGFloat = strip == .full && index < 2 ? 35 : 33
+        // Reserve the trailing seven points for the crossing dot.
+        let available: CGFloat = switch strip {
+        case .power: 56
+        case .full: index < 2 ? 35 : 56
+        default: 33
+        }
         return min(1, available / max(1, wordWidth))
     }
 

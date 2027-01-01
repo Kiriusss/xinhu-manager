@@ -64,6 +64,26 @@ struct DeskDisplay: Identifiable, Equatable {
     let id: CGDirectDisplayID
     let name: String
     let bounds: CGRect
+    var uuid: String?
+    var cursorKey: String { uuid ?? "display-\(id)" }
+
+    // Use the inclusive range of addressable points, independent of the
+    // screen's origin, arrangement or Retina backing scale.
+    func relativePoint(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x - bounds.minX) / (bounds.width - 1),
+                y: (p.y - bounds.minY) / (bounds.height - 1))
+    }
+    func landing(saved: CGPoint?, current: CGPoint?) -> CGPoint {
+        if let saved, (0...1).contains(saved.x), (0...1).contains(saved.y) {
+            return CGPoint(x: bounds.minX + saved.x * (bounds.width - 1),
+                           y: bounds.minY + saved.y * (bounds.height - 1))
+        }
+        return localPoint(current) ?? CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+    func localPoint(_ p: CGPoint?) -> CGPoint? {
+        guard let p, p.x.isFinite, p.y.isFinite, bounds.contains(p) else { return nil }
+        return CGPoint(x: min(p.x, bounds.maxX - 1), y: min(p.y, bounds.maxY - 1))
+    }
 }
 
 enum DeskKeyMap {
@@ -173,12 +193,12 @@ enum DeskSelectionShortcut {
 }
 
 /// A separate state table keeps injected modifiers and releases scoped to this connection.
-/// Local takeover checks HID counters only. No keyboard monitor or key history.
+/// Physical pointer updates never require reading physical keyboard activity.
 @MainActor protocol DeskInputDevice: AnyObject {
     var trusted: Bool { get }
     var secure: Bool { get }
     var consoleActive: Bool { get }
-    var activity: UInt64 { get }
+    var cursorLocation: CGPoint? { get }
     var pointerActivity: UInt64 { get }
     func setPaused(_ paused: Bool) -> Bool
     var displays: [DeskDisplay] { get }
@@ -192,7 +212,6 @@ enum DeskSelectionShortcut {
 @MainActor final class DeskQuartz: NSObject, DeskInputDevice {
     private var source: CGEventSource?
     private var manual = false
-    private var original: (point: CGPoint, activity: UInt64)?
 
     // No accessibility object inspection or control is performed here.
     // Ask the OS specifically about posting CGEvents, which is what emit() uses.
@@ -228,9 +247,9 @@ enum DeskSelectionShortcut {
                                     .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
         return kinds.reduce(0) { $0 + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) }
     }
-    var activity: UInt64 {
-        pointerActivity + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown))
-            + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged))
+    var cursorLocation: CGPoint? {
+        let p = NSEvent.mouseLocation
+        return CGPoint(x: p.x, y: CGDisplayBounds(CGMainDisplayID()).height - p.y)
     }
     var displays: [DeskDisplay] {
         NSScreen.screens.compactMap { screen in
@@ -238,7 +257,9 @@ enum DeskSelectionShortcut {
             let id = number.uint32Value
             let bounds = CGDisplayBounds(id)
             guard bounds.width >= 32 && bounds.height >= 32 else { return nil }
-            return DeskDisplay(id: id, name: screen.localizedName, bounds: bounds)
+            let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue()
+            return DeskDisplay(id: id, name: screen.localizedName, bounds: bounds,
+                               uuid: uuid.map { CFUUIDCreateString(nil, $0) as String })
         }
     }
 
@@ -258,8 +279,6 @@ enum DeskSelectionShortcut {
         self.source = source
         self.manual = manual
         NSCursor.setHiddenUntilMouseMoves(false)
-        let pointer = NSEvent.mouseLocation
-        original = (CGPoint(x: pointer.x, y: CGDisplayBounds(CGMainDisplayID()).height - pointer.y), activity)
         return true
     }
 
@@ -281,13 +300,8 @@ enum DeskSelectionShortcut {
     func deactivate() {
         source = nil
         manual = false
-        // A physical takeover owns the new cursor position. Otherwise
-        // restore the Mac's previous location when the pointer travels back.
-        if let original, original.activity == activity, trusted, !secure, consoleActive,
-           displays.contains(where: { $0.bounds.contains(original.point) }) {
-            CGWarpMouseCursorPosition(original.point)
-        }
-        original = nil
+        // Leave the shared cursor where the user put it. Never warp it
+        // back across a native movement when the Windows side returns.
     }
 }
 
@@ -298,22 +312,21 @@ enum DeskSelectionShortcut {
     let screen: DeskDisplay
     let edge: DeskEdge
     var heartbeat: TimeInterval
-    private(set) var localActivity: UInt64
-    let localPointer: UInt64
+    private var localPointer: UInt64
+    private var outsideScreen = false
     let manual: Bool
-    let holdVisit: Bool
+    let shortcut: Bool
     private(set) var protected: Bool
 
     // Positive odd gates stop input. An even gate asks the sender to drain
     // its queue and wait for idle. Only its matching ordered ACK can reopen.
     private var generation = 0
     private(set) var gate: Int?
-    var awaitingLocalAuthentication: Bool { gate.map { !$0.isMultiple(of: 2) } ?? false }
     private var pauseAcknowledged = false
     private var clearSince: TimeInterval?
     private var pauseStarted: TimeInterval = 0
     private let device: DeskInputDevice
-    private var point: CGPoint
+    private(set) var point: CGPoint
     private let edgeReturn: Bool
     private var protectEntryUntil: TimeInterval
     private var reportedReturnGuard = false
@@ -323,19 +336,19 @@ enum DeskSelectionShortcut {
     private var clicks: (button: Int, count: Int, point: CGPoint, time: TimeInterval)?
     private var wheelX = 0, wheelY = 0
 
-    init(id: Int, screen: DeskDisplay, edge: DeskEdge, position: Double, centered: Bool, edgeReturn: Bool, manual: Bool, holdVisit: Bool, at now: TimeInterval, device: DeskInputDevice) {
+    init(id: Int, screen: DeskDisplay, edge: DeskEdge, position: Double, shortcut: Bool,
+         savedPoint: CGPoint?, edgeReturn: Bool, manual: Bool, at now: TimeInterval, device: DeskInputDevice) {
         self.id = id
         self.device = device
         self.manual = manual
         self.protected = device.secure
-        self.holdVisit = holdVisit
+        self.shortcut = shortcut
         self.screen = screen
         self.edge = edge
         self.heartbeat = now
         self.localPointer = device.pointerActivity
-        self.localActivity = device.activity
-        let b = screen.bounds
-        self.point = centered ? CGPoint(x: b.midX, y: b.midY) : edge.entry(position, in: b, inset: 48)
+        self.point = shortcut ? screen.landing(saved: savedPoint, current: device.cursorLocation)
+                              : edge.entry(position, in: screen.bounds, inset: 48)
         self.edgeReturn = edgeReturn
         self.protectEntryUntil = now + 0.24
     }
@@ -347,6 +360,22 @@ enum DeskSelectionShortcut {
         return edge.horizontal ? (point.y - b.minY) / (b.height - 1) : (point.x - b.minX) / (b.width - 1)
     }
     func enter() -> Bool { device.emit(.move(point, 0, 0, drag: nil), flags: []) }
+
+    // Only resample after physical pointer activity. Sampling every incoming
+    // packet would read back older queued events at high mouse polling rates.
+    func syncLocalPointer() {
+        let activity = device.pointerActivity
+        guard localPointer != activity else { return }
+        localPointer = activity
+        clicks = nil
+        guard let current = screen.localPoint(device.cursorLocation) else {
+            // Do not send a new click to an old location on the selected display.
+            outsideScreen = true
+            return
+        }
+        outsideScreen = false
+        point = current
+    }
 
     enum MoveResult { case moved, returnAtEdge, failed }
 
@@ -360,17 +389,22 @@ enum DeskSelectionShortcut {
             }
             target = edge.settling(target, in: b)
         }
-        let old = point
-        point.x = min(b.maxX - 1, max(b.minX, target.x))
-        point.y = min(b.maxY - 1, max(b.minY, target.y))
-        if edgeReturn && buttons.isEmpty && edge.leaving(target, bounds: b) { return .returnAtEdge }
-        let x = Int(point.x.rounded() - old.x.rounded())
-        let y = Int(point.y.rounded() - old.y.rounded())
-        return device.emit(.move(point, x, y, drag: buttons.first), flags: flags) ? .moved : .failed
+        let next = CGPoint(x: min(b.maxX - 1, max(b.minX, target.x)),
+                           y: min(b.maxY - 1, max(b.minY, target.y)))
+        if edgeReturn && buttons.isEmpty && edge.leaving(target, bounds: b) {
+            point = next
+            return .returnAtEdge
+        }
+        let x = Int(next.x.rounded() - point.x.rounded())
+        let y = Int(next.y.rounded() - point.y.rounded())
+        guard device.emit(.move(next, x, y, drag: buttons.first), flags: flags) else { return .failed }
+        point = next
+        outsideScreen = false
+        return .moved
     }
 
     func button(_ index: Int, down: Bool, now: TimeInterval) -> Bool {
-        if buttons.contains(index) == down { return true }
+        if (outsideScreen && down) || buttons.contains(index) == down { return true }
         // A deliberate click or drag ends the short handoff guard.
         if down { protectEntryUntil = 0 }
         var count = 1
@@ -389,6 +423,7 @@ enum DeskSelectionShortcut {
     }
 
     func scroll(_ dx: Int, _ dy: Int) -> Bool {
+        guard !outsideScreen else { return true }
         // WHEEL_DELTA (120) corresponds to 40 logical pixels. Carry exact
         // integer remainders across high-resolution ticks on each axis.
         wheelX += dx
@@ -462,15 +497,14 @@ enum DeskSelectionShortcut {
 
     /// Repeated heartbeats must not extend the settle interval or resurrect
     /// an old gate. A second prompt can supersede a resume in flight.
-    func updateGate(protected: Bool, local: Bool, at now: TimeInterval) -> Bool {
+    func updateGate(protected: Bool, at now: TimeInterval) -> Bool {
         let changed = protected != self.protected
         self.protected = protected
         // With explicit opt-in, cleanly separated physical inputs keep
         // flowing. A held button, shortcut or drag must not carry over to
         // a new security context. Drain it using the existing idle barrier.
         let drain = manual && changed && (!keys.isEmpty || !buttons.isEmpty)
-        if local { localActivity = device.activity }
-        if (protected && !manual) || drain || local {
+        if (protected && !manual) || drain {
             clearSince = nil
             guard generation.isMultiple(of: 2) else { return false }
             if gate == nil {
@@ -488,9 +522,6 @@ enum DeskSelectionShortcut {
             guard let gate, !gate.isMultiple(of: 2) else { return false }
             if clearSince == nil { clearSince = now }
             guard pauseAcknowledged, let clearSince, now - clearSince >= 0.24 else { return false }
-            // Start watching for local typing again before inviting the
-            // sender to resume, even if it takes a long time to go idle.
-            if !holdVisit { localActivity = device.activity }
         }
         generation += 1
         gate = generation
