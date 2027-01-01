@@ -35,10 +35,16 @@ func TestDuplexNegotiation(t *testing.T) {
 		{`{"input":"true","duplex":true}`, false, false},
 		{`null`, false, false},
 	} {
-		on, compatible := AllowDuplex([]byte(tc.msg))
-		if on != tc.allowed || compatible != tc.compatible {
-			t.Fatal(tc.msg, on, compatible)
+		on, compatible, escapeKey := AllowDuplex([]byte(tc.msg))
+		if on != tc.allowed || compatible != tc.compatible || escapeKey {
+			t.Fatal(tc.msg, on, compatible, escapeKey)
 		}
+	}
+	if on, ready, keys := AllowDuplex([]byte(`{"input":true,"duplex":true,"escapeKey":true}`)); !on || !ready || !keys {
+		t.Fatal("missing peer key support")
+	}
+	if on, _, keys := AllowDuplex([]byte(`{"input":false,"duplex":true,"escapeKey":true}`)); on || keys {
+		t.Fatal("peer revoked input")
 	}
 	for _, enabled := range []bool{true, false, true} {
 		c := Caps{Audio: true, Edge: Right}
@@ -48,8 +54,10 @@ func TestDuplexNegotiation(t *testing.T) {
 		if json.Unmarshal(b, &m) != nil || m["duplex"] != true || m["input"] != enabled || m["receive"] != enabled || m["edge"] != "right" || m["audio"] != true {
 			t.Fatal(string(b))
 		}
-		if v, ok := m["securePause"]; ok != enabled || enabled && v != true {
-			t.Fatal("secure pause must follow duplex consent", string(b))
+		for _, field := range []string{"securePause", "escapeKey"} {
+			if v, ok := m[field]; ok != enabled || enabled && v != true {
+				t.Fatal(field, "must follow duplex consent", string(b))
+			}
 		}
 		if c.DuplexReady(false) || c.DuplexReady(true) != enabled {
 			t.Fatal("missing handshake")

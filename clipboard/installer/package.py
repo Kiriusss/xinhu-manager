@@ -9,7 +9,7 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '5.2.12'
+VERSION = '5.2.13'
 ARCH = {'x64': ('x64', 0x8664), 'arm64': ('Arm64', 0xaa64)}
 RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'
 META = r'Software\XinhuClipboard\Installer'

@@ -32,6 +32,7 @@ type padControl struct {
 	layout                             []desk.Bounds
 	selected                           int
 	allowed, hotkey, choosing          bool
+	escapeKey                          bool
 	shortcutButton, wheelButton        uintptr
 	rateButton                         uintptr
 	wheel                              desk.WheelScale
@@ -54,7 +55,7 @@ type padControl struct {
 
 func (a *app) initPad() {
 	cursor, _, _ := user.NewProc("LoadCursorW").Call(0, 32512)
-	wc := windowClass{proc: syscall.NewCallback(a.padProc), instance: a.instance, icon: a.icon(32), cursor: cursor, brush: 14, name: str("Xinhu.Control.Pad"), smallIcon: a.trayIcon}
+	wc := windowClass{proc: syscall.NewCallback(a.padProc), instance: a.instance, icon: a.icon(32), cursor: cursor, brush: 16, name: str("Xinhu.Control.Pad"), smallIcon: a.trayIcon} // COLOR_BTNFACE + 1
 	wc.size = uint32(unsafe.Sizeof(wc))
 	if ok, _, _ := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc))); ok == 0 {
 		return
@@ -100,6 +101,7 @@ func (a *app) syncControl() {
 		h.allowed = false
 	}
 	if !a.duplexReady() {
+		h.escapeKey = false
 		a.syncSides(false)
 		a.returnInput(false)
 		a.leaveControl(nil)
@@ -378,8 +380,8 @@ func (a *app) controlReply(kind string, data []byte) {
 	a.refreshTray()
 }
 
-// Only unsuccessful edge offers are eligible for bounded retries. Escape,
-// explicit switches, loss of permission and completed visits stay latched.
+// Only unsuccessful edge offers are eligible for bounded retries. Explicit
+// switches, loss of permission and completed visits stay latched.
 func (a *app) interruptOffer() {
 	h := &a.hub
 	interrupted := h.fromEdge && (h.phase == padOffer || h.phase == padPending) && a.canControl()
@@ -596,12 +598,22 @@ func (a *app) tryPaste(now time.Time) {
 	}
 }
 
+// Older Macs use Escape as a return request. Don't forward either former
+// exit gesture until the current peer confirms ordinary-key support.
+func (h *padControl) forwardKey(w, l uintptr, down bool) int {
+	if h.phase != padLive || h.pause.Paused() {
+		return 0
+	}
+	if !h.escapeKey {
+		if w == 0x1b || w == 0x73 && down && (l&(1<<29) != 0 || h.pressed[0xa4] || h.pressed[0xa5]) {
+			return 0
+		}
+	}
+	return desk.VirtualKey(w, l)
+}
+
 func (a *app) padKey(w, l uintptr, down bool) {
 	h := &a.hub
-	if w == 0x1b || w == 0x73 && l&(1<<29) != 0 {
-		a.leaveControl(nil)
-		return
-	}
 	if !a.inputActive() {
 		if h.pause.Paused() && down && l&(1<<30) == 0 && h.pausedReturn(w) {
 			h.returned = time.Now()
@@ -612,7 +624,7 @@ func (a *app) padKey(w, l uintptr, down bool) {
 	if !a.pointerMotion(time.Now(), true) {
 		return
 	}
-	key := desk.VirtualKey(w, l)
+	key := h.forwardKey(w, l, down)
 	if key == 0 {
 		return
 	}
@@ -706,6 +718,8 @@ func (a *app) padProc(hwnd, m, w, l uintptr) uintptr {
 			return 1
 		}
 	case 0x100, 0x101, 0x104, 0x105:
+		// Consume WM_SYSKEYDOWN/UP here too. DefWindowProc would turn
+		// Alt+F4 into a close request against our foreground pad.
 		a.padKey(w, l, m == 0x100 || m == 0x104)
 		return 0
 	case 0xff: // WM_INPUT: only RIM_INPUT, then DefWindowProc cleanup

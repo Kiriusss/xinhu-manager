@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import ServiceManagement
 import IOKit.pwr_mgt
@@ -340,6 +341,21 @@ enum XinhuMain {
     }
 }
 
+// Keep the meter a monochrome template so it follows the menu bar appearance.
+// This tiny overlay uses the button's existing inset and never takes clicks.
+@MainActor
+private final class CrossingDot: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        let dot = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
+        NSColor.systemBlue.setFill()
+        dot.fill()
+        NSColor.white.withAlphaComponent(0.75).setStroke()
+        dot.lineWidth = 0.75
+        dot.stroke()
+    }
+}
+
 @MainActor
 final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let ctl = Monitor()
@@ -352,6 +368,8 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     private var item: NSStatusItem!
     private var last: BarSnapshot?
+    private let crossingDot = CrossingDot()
+    private var crossingSubscription: AnyCancellable?
     func applicationDidFinishLaunching(_ note: Notification) {
         ctl.layout.restoreSelection(in: .standard)
         if UserDefaults.standard.string(forKey: "splash.context") == nil { Options.saved(for: .qat).persist() }
@@ -368,6 +386,24 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.setAccessibilityLabel("心狐管理")
         button.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         button.imagePosition = .imageOnly
+        crossingDot.isHidden = true
+        crossingDot.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(crossingDot)
+        NSLayoutConstraint.activate([
+            crossingDot.widthAnchor.constraint(equalToConstant: 6),
+            crossingDot.heightAnchor.constraint(equalToConstant: 6),
+            crossingDot.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -1),
+            crossingDot.topAnchor.constraint(equalTo: button.topAnchor, constant: 3)
+        ])
+        let link = ClipboardSync.shared.interconnect
+        crossingSubscription = link.$active.combineLatest(link.sending.$controlling)
+            .map { $0 || $1 }
+            .removeDuplicates()
+            .sink { [weak self] crossing in
+                guard let self else { return }
+                crossingDot.isHidden = !crossing
+                drawStatus()
+            }
         pop.behavior = .transient
         pop.delegate = self
         pop.animates = true
@@ -409,6 +445,7 @@ final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         P  PSVR \(n(d.sensors.psvrWatts)) W   G  GPU \(n(d.gpuW)) W
         \(ctl.modelTitle)  ·  \(ctl.title)   \(n(e.tps)) tok/s   ·  \(modules)
         """
+        if !crossingDot.isHidden { summary += "\n键鼠跨屏中" }
         if ctl.keepingAwake { summary += "\n保持唤醒已开启 · 点击面板左上角图标可关闭" }
         if b.toolTip != summary { b.toolTip = summary }
         b.setAccessibilityValue(summary)

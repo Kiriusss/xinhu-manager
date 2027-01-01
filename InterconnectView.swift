@@ -11,7 +11,7 @@ struct InterconnectView: View {
 
     private var crossing: Bool { model.active || sender.controlling }
     private var badge: String {
-        if model.authPaused { return "等待 Mac 本机验证" }
+        if model.authPaused { return "键鼠已暂停" }
         if model.active { return "指针在 Mac" }
         if sender.controlling { return "指针在 Windows" }
         return model.allowed ? "双向就绪" : "局域网已连接"
@@ -38,7 +38,7 @@ struct InterconnectView: View {
                         }
                     }
                     Text(model.connected
-                         ? "按切屏键切换，Esc 返回。使用 Windows 鼠标时，可在 Windows 端开启「边缘切换」。"
+                         ? "再按切屏键返回。Esc 交给当前应用。可在 Windows 端开启「边缘切换」。"
                          : "两端升级并在同一局域网连接后，可共享键鼠、系统声音和设备状态。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -139,11 +139,15 @@ struct InterconnectView: View {
                     Picker("Mac 边缘停留", selection: Binding(get: { model.dwellMS }, set: model.setDwell)) {
                         ForEach([50, 90, 180, 300], id: \.self) { ms in Text("\(ms) 毫秒").tag(ms) }
                         Text("关闭自动移入").tag(0)
-                    }
+                    }.disabled(model.caps.edgeSwitch == false)
                     if model.dwellMS == 0 {
                         Button("移到 Windows") { sender.begin() }.disabled(!model.allowed || crossing)
                     }
                 }
+                Toggle("手动切屏后，Mac 验证时继续接收键鼠", isOn: Binding(
+                    get: { model.manualSecureInput }, set: model.setManualSecureInput))
+                    .disabled(!model.manualSecureInput && !model.canChooseManualInput)
+                    .help("仅对此配对生效，包含安全输入框。系统可拒绝操作，触控 ID 仍需本人验证。")
                 Text("Windows → Mac　Alt → ⌘　Win → ⌥　Ctrl → ⌃")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 7) {
@@ -159,8 +163,8 @@ struct InterconnectView: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Text(sender.shortcutReady
-            ? "⌃ + 反引号切换，Esc 返回。到 Windows 后，⌘ 对应 Ctrl，⌥ 对应 Alt。"
-            : "从 Mac 到 Windows 时，⌘ 对应 Ctrl，⌥ 对应 Alt。Esc 返回。")
+            ? "⌃ + 反引号切换和返回。到 Windows 后，⌘ 对应 Ctrl，⌥ 对应 Alt。"
+            : "从 Mac 到 Windows 时，⌘ 对应 Ctrl，⌥ 对应 Alt。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 

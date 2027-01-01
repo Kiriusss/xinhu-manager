@@ -75,7 +75,7 @@ enum DeskKeyMap {
     private static let numpad: [CGKeyCode] = [82, 83, 84, 85, 86, 87, 88, 89, 91, 92]
     private static let functions: [CGKeyCode] = [122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
     private static let other: [Int: CGKeyCode] = [
-        0x08:51, 0x09:48, 0x0D:36, 0x10:56, 0x11:59, 0x12:55, 0x20:49,
+        0x08:51, 0x09:48, 0x0D:36, 0x10:56, 0x11:59, 0x12:55, 0x1B:53, 0x20:49,
         0x21:116, 0x22:121, 0x23:119, 0x24:115, 0x25:123, 0x26:126, 0x27:124, 0x28:125,
         0x2D:114, 0x2E:117, 0x5B:58, 0x5C:61, 0x5D:110,
         0x6A:67, 0x6B:69, 0x6D:78, 0x6E:65, 0x6F:75,
@@ -150,15 +150,6 @@ enum DeskEvent {
     }
 }
 
-enum DeskIndicator {
-    // Same narrow status stripe in either direction. Only the sending
-    // screen uses this as a foreground event target for the parked pointer.
-    static func frame(in area: CGRect) -> CGRect {
-        let width = min(72, area.width)
-        return CGRect(x: (area.midX - width / 2).rounded(.down), y: area.maxY - 5, width: width, height: 5)
-    }
-}
-
 enum DeskSelectionShortcut {
     case standard, commandShiftS
 
@@ -186,25 +177,35 @@ enum DeskSelectionShortcut {
 @MainActor protocol DeskInputDevice: AnyObject {
     var trusted: Bool { get }
     var secure: Bool { get }
+    var consoleActive: Bool { get }
     var activity: UInt64 { get }
     var pointerActivity: UInt64 { get }
     func setPaused(_ paused: Bool) -> Bool
     var displays: [DeskDisplay] { get }
     var selectionShortcut: DeskSelectionShortcut? { get }
     func requestPermission()
-    func activate(screen: DeskDisplay) -> Bool
+    func activate(screen: DeskDisplay, manual: Bool) -> Bool
     func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool
     func deactivate()
 }
 
 @MainActor final class DeskQuartz: NSObject, DeskInputDevice {
     private var source: CGEventSource?
-    private var panel: NSPanel?
+    private var manual = false
     private var original: (point: CGPoint, activity: UInt64)?
 
     // No accessibility object inspection or control is performed here.
     // Ask the OS specifically about posting CGEvents, which is what emit() uses.
     var trusted: Bool { CGPreflightPostEventAccess() }
+    static func interactiveSession(_ info: [String: Any]?) -> Bool {
+        guard let info, info[kCGSessionOnConsoleKey] as? Bool == true,
+              info[kCGSessionLoginDoneKey] as? Bool == true,
+              info[kCGSessionUserIDKey] as? UInt32 == getuid() else { return false }
+        return info["CGSSessionScreenIsLocked"] as? Bool != true
+    }
+    var consoleActive: Bool {
+        Self.interactiveSession(CGSessionCopyCurrentDictionary() as? [String: Any])
+    }
     // Touch ID may be offered before there is any secure text field.
     // Only consult the system mode and the foreground app identifier.
     static func isAuthenticationAgent(_ id: String?) -> Bool {
@@ -249,27 +250,16 @@ enum DeskSelectionShortcut {
         }
     }
 
-    func activate(screen: DeskDisplay) -> Bool {
-        guard trusted, !secure, let source = CGEventSource(stateID: .privateState),
-              let s = NSScreen.screens.first(where: {
+    func activate(screen: DeskDisplay, manual: Bool) -> Bool {
+        guard trusted, consoleActive, !secure || manual, let source = CGEventSource(stateID: .privateState),
+              NSScreen.screens.contains(where: {
                   ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screen.id
               }) else { return false }
         self.source = source
+        self.manual = manual
         NSCursor.setHiddenUntilMouseMoves(false)
         let pointer = NSEvent.mouseLocation
         original = (CGPoint(x: pointer.x, y: CGDisplayBounds(CGMainDisplayID()).height - pointer.y), activity)
-        // The receiving screen stays interactive right up to its edge.
-        let panel = NSPanel(contentRect: DeskIndicator.frame(in: s.visibleFrame),
-                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .statusBar
-        panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
-        panel.ignoresMouseEvents = true
-        panel.hasShadow = false
-        panel.backgroundColor = .controlAccentColor
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        panel.orderFrontRegardless()
-        self.panel = panel
         return true
     }
 
@@ -277,22 +267,23 @@ enum DeskSelectionShortcut {
         // Drop the private modifier state without injecting releases into a
         // protected dialog. Resume with a fresh event source, at the same point.
         source = paused ? nil : CGEventSource(stateID: .privateState)
-        panel?.backgroundColor = paused ? .systemOrange : .controlAccentColor
         return paused || source != nil
     }
 
     func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool {
-        guard let source, !secure, let cg = event.make(source: source, flags: flags) else { return false }
+        // Ordinary session events only, never address or inspect a dialog.
+        // The OS can ignore an event. There is no alternate injection path.
+        guard let source, !secure || (manual && trusted && consoleActive),
+              let cg = event.make(source: source, flags: flags) else { return false }
         cg.post(tap: .cgSessionEventTap)
         return true
     }
     func deactivate() {
         source = nil
-        panel?.orderOut(nil)
-        panel = nil
+        manual = false
         // A physical takeover owns the new cursor position. Otherwise
         // restore the Mac's previous location when the pointer travels back.
-        if let original, original.activity == activity, trusted, !secure,
+        if let original, original.activity == activity, trusted, !secure, consoleActive,
            displays.contains(where: { $0.bounds.contains(original.point) }) {
             CGWarpMouseCursorPosition(original.point)
         }
@@ -309,6 +300,9 @@ enum DeskSelectionShortcut {
     var heartbeat: TimeInterval
     private(set) var localActivity: UInt64
     let localPointer: UInt64
+    let manual: Bool
+    let holdVisit: Bool
+    private(set) var protected: Bool
 
     // Positive odd gates stop input. An even gate asks the sender to drain
     // its queue and wait for idle. Only its matching ordered ACK can reopen.
@@ -329,9 +323,12 @@ enum DeskSelectionShortcut {
     private var clicks: (button: Int, count: Int, point: CGPoint, time: TimeInterval)?
     private var wheelX = 0, wheelY = 0
 
-    init(id: Int, screen: DeskDisplay, edge: DeskEdge, position: Double, centered: Bool, edgeReturn: Bool, at now: TimeInterval, device: DeskInputDevice) {
+    init(id: Int, screen: DeskDisplay, edge: DeskEdge, position: Double, centered: Bool, edgeReturn: Bool, manual: Bool, holdVisit: Bool, at now: TimeInterval, device: DeskInputDevice) {
         self.id = id
         self.device = device
+        self.manual = manual
+        self.protected = device.secure
+        self.holdVisit = holdVisit
         self.screen = screen
         self.edge = edge
         self.heartbeat = now
@@ -413,7 +410,7 @@ enum DeskSelectionShortcut {
         if vk == 0x53, down, buttons.isEmpty, flags == [.maskControl, .maskShift],
            keys.allSatisfy({ !DeskKeyMap.flag($0.code).isEmpty }) {
             screenshotKeys.insert(vk)
-            guard let shortcut = device.selectionShortcut else { return true }
+            guard !device.secure, let shortcut = device.selectionShortcut else { return true }
             let modifiers = keys
             screenshotKeys.formUnion(modifiers.map(\.vk))
             // Ctrl and Shift are already down. For a custom Command-Shift-S
@@ -465,8 +462,15 @@ enum DeskSelectionShortcut {
 
     /// Repeated heartbeats must not extend the settle interval or resurrect
     /// an old gate. A second prompt can supersede a resume in flight.
-    func updateGate(protected: Bool, at now: TimeInterval) -> Bool {
-        if protected {
+    func updateGate(protected: Bool, local: Bool, at now: TimeInterval) -> Bool {
+        let changed = protected != self.protected
+        self.protected = protected
+        // With explicit opt-in, cleanly separated physical inputs keep
+        // flowing. A held button, shortcut or drag must not carry over to
+        // a new security context. Drain it using the existing idle barrier.
+        let drain = manual && changed && (!keys.isEmpty || !buttons.isEmpty)
+        if local { localActivity = device.activity }
+        if (protected && !manual) || drain || local {
             clearSince = nil
             guard generation.isMultiple(of: 2) else { return false }
             if gate == nil {
@@ -486,7 +490,7 @@ enum DeskSelectionShortcut {
             guard pauseAcknowledged, let clearSince, now - clearSince >= 0.24 else { return false }
             // Start watching for local typing again before inviting the
             // sender to resume, even if it takes a long time to go idle.
-            localActivity = device.activity
+            if !holdVisit { localActivity = device.activity }
         }
         generation += 1
         gate = generation
@@ -498,7 +502,7 @@ enum DeskSelectionShortcut {
         if !ack.isMultiple(of: 2) {
             pauseAcknowledged = true
         } else {
-            guard !device.secure, device.trusted, device.setPaused(false) else { return false }
+            guard !device.secure || manual, device.trusted, device.consoleActive, device.setPaused(false) else { return false }
             gate = nil
             protectEntryUntil = now + 0.24
         }
@@ -507,7 +511,7 @@ enum DeskSelectionShortcut {
 
     func finish() {
         defer { device.deactivate() }
-        guard gate == nil, device.trusted, !device.secure else { return }
+        guard gate == nil, device.trusted, !device.secure, device.consoleActive else { return }
         screenshotKeys.removeAll()
         for i in buttons.reversed() { _ = device.emit(.button(point, i, down: false, count: 1), flags: flags) }
         buttons.removeAll()

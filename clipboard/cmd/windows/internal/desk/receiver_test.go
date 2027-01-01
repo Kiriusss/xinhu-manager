@@ -86,7 +86,7 @@ func TestReceiverExpiresAndReleases(t *testing.T) {
 		case "missing":
 			result = r.Apply("rbutton", p, now)
 		case "reserved":
-			p, _ = ParsePacket([]byte(`{"id":1,"key":27,"down":true}`))
+			p, _ = ParsePacket([]byte(`{"id":1,"key":229,"down":true}`)) // VK_PROCESSKEY
 			result = r.Apply("rkey", p, now)
 		case "malformed":
 			p, _ = ParsePacket([]byte(`{"id":1,"x":1234567,"y":0}`))
@@ -106,6 +106,26 @@ func TestReceiverExpiresAndReleases(t *testing.T) {
 		if _, ok := ParsePacket([]byte(bad)); ok {
 			t.Fatal("accepted invalid packet", bad)
 		}
+	}
+}
+
+func TestEscDoesNotEndReverseVisit(t *testing.T) {
+	var r Receiver
+	now := time.Now()
+	p, ok := ParsePacket([]byte(`{"id":1,"edge":"left","pos":0.5,"edgeReturn":false}`))
+	if !ok || p.EdgeReturn {
+		t.Fatal("manual entry")
+	}
+	d := &mockInput{}
+	r.Start(p, d, now)
+	for _, raw := range []string{`{"id":1,"key":27,"down":true}`, `{"id":1,"key":27,"down":false}`} {
+		k, ok := ParsePacket([]byte(raw))
+		if !ok || r.Apply("rkey", k, now).Kind != "" || !r.Running() {
+			t.Fatal("Escape ended visit")
+		}
+	}
+	if d.keyCount != 2 || d.shift || d.closeCount != 0 {
+		t.Fatal("missing Escape down/up")
 	}
 }
 

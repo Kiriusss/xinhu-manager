@@ -3,6 +3,8 @@ package desk
 type Caps struct {
 	Duplex      bool `json:"duplex"`
 	SecurePause bool `json:"securePause,omitempty"`
+	EscapeKey   bool `json:"escapeKey,omitempty"`
+	EdgeSwitch  bool `json:"edgeSwitch"`
 	Receive     bool `json:"receive"`
 	Input       bool `json:"input"`
 	Monitor     bool `json:"monitor"`

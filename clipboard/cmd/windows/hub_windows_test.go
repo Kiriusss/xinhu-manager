@@ -85,6 +85,24 @@ func TestRestrictedBridge(t *testing.T) {
 	}
 }
 
+func TestEdgeSwitchAdvertisement(t *testing.T) {
+	a := motionFixture()
+	a.hub.phase = padOff
+	a.hub.caps.SetDuplex(true)
+	for _, edge := range []bool{false, true, false} {
+		a.prefs.EdgeSwitch = edge
+		a.advertiseDuplex()
+		if len(a.commands) != 1 {
+			t.Fatal("missing gesture update")
+		}
+		c := <-a.commands
+		var caps map[string]any
+		if c.Kind != "caps" || json.Unmarshal(c.Data, &caps) != nil || caps["edgeSwitch"] != edge || caps["escapeKey"] != true {
+			t.Fatal("wrong manual-switch capability", string(c.Data))
+		}
+	}
+}
+
 func TestRememberDuplexOnlyForOriginalPair(t *testing.T) {
 	const identity = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	a := &app{files: store(t.TempDir()), prefs: preferences{Text: true, Images: true, Edge: "left", DuplexPair: identity}, board: &relay.Board{},

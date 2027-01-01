@@ -21,20 +21,22 @@ func BoundTo(saved, active string) bool {
 
 // A pre-duplex Mac could consent to only one direction. Never interpret its
 // legacy "input" grant as simultaneous consent to both directions.
-func AllowDuplex(payload []byte) (enabled, compatible bool) {
+func AllowDuplex(payload []byte) (enabled, compatible, escapeKey bool) {
 	var v struct {
-		Input  *bool `json:"input"`
-		Duplex bool  `json:"duplex"`
+		Input     *bool `json:"input"`
+		Duplex    bool  `json:"duplex"`
+		EscapeKey bool  `json:"escapeKey"`
 	}
 	if json.Unmarshal(payload, &v) != nil || !v.Duplex || v.Input == nil {
-		return false, false
+		return false, false, false
 	}
-	return *v.Input, true
+	return *v.Input, true, *v.Input && v.EscapeKey
 }
 
 func (c *Caps) SetDuplex(enabled bool) {
 	c.Duplex = true // protocol support, independent of the user's switch
 	c.Input, c.Receive, c.SecurePause = enabled, enabled, enabled
+	c.EscapeKey = enabled
 }
 
 func (c Caps) DuplexReady(allowed bool) bool {

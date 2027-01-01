@@ -68,7 +68,6 @@ enum DeskPadEvent {
     case wheel(Double, Double)
     case button(Int, Bool)
     case key(CGKeyCode, Bool)
-    case escape
     case lostFocus
 
     // macOS reports positive horizontal deltas to the left, Windows to
@@ -100,7 +99,6 @@ enum DeskPadEvent {
         guard isKeyWindow && NSApp.isActive else { super.sendEvent(event); return }
         switch event.type {
         case .keyDown, .keyUp:
-            if event.keyCode == 53 { onEvent?(.escape); return }
             if forwarding { onEvent?(.key(event.keyCode, event.type == .keyDown)) }
         case .flagsChanged:
             guard forwarding, !DeskKeyMap.flag(event.keyCode).isEmpty else { return }
@@ -122,7 +120,7 @@ enum DeskPadEvent {
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isKeyWindow, NSApp.isActive, forwarding, event.type == .keyDown else { return false }
-        if event.keyCode == 53 { onEvent?(.escape) } else { onEvent?(.key(event.keyCode, true)) }
+        onEvent?(.key(event.keyCode, true))
         return true
     }
     override func resignKey() {
@@ -165,7 +163,9 @@ enum DeskPadEvent {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screen.id
         }?.visibleFrame ?? CGRect(x: screen.bounds.minX, y: height - screen.bounds.maxY,
                                   width: screen.bounds.width, height: screen.bounds.height)
-        let frame = DeskIndicator.frame(in: area)
+        // The sending side still needs a foreground target under its
+        // parked pointer. Keep it compact and separate from the menu icon.
+        let frame = CGRect(x: floor(area.midX) - 4, y: area.maxY - 8, width: 8, height: 8)
         anchor = CGPoint(x: frame.midX, y: height - frame.midY)
         // A borderless NSWindow shown by a background menu bar app can
         // remain visible without receiving focus. A key NSPanel is the
@@ -178,7 +178,7 @@ enum DeskPadEvent {
         w.isReleasedWhenClosed = false
         w.level = .floating
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        w.backgroundColor = .controlAccentColor
+        w.backgroundColor = .windowBackgroundColor
         w.hasShadow = false
         w.acceptsMouseMovedEvents = true
         w.title = "心狐互联 · 双向跨屏"
@@ -222,6 +222,7 @@ enum DeskPadEvent {
 
 private struct SenderMessage: Encodable {
     let id: Int
+    var edgeReturn: Bool?
     var edge: DeskEdge?
     var pos: Double?
     var x, y, button, key: Int?
@@ -278,6 +279,7 @@ private struct SenderReply: Decodable { let id: Int; let pos: Double?; let reaso
     var dwellMS = 90 {
         didSet { atEdge = nil }
     }
+    var escapeKey = false
     var canPaste: () -> Bool = { true }
     var canBegin: () -> Bool = { false }
 
@@ -457,7 +459,7 @@ private struct SenderReply: Decodable { let id: Int; let pos: Double?; let reaso
             DeskTrace.state("mac-offer")
             nextID += 1
             timestamp = now
-            if !emit("renter", SenderMessage(id: nextID, edge: side, pos: position)) { fail("未能跨屏，请重试。") }
+            if !emit("renter", SenderMessage(id: nextID, edgeReturn: dwellMS > 0, edge: side, pos: position)) { fail("未能跨屏，请重试。") }
         case .pending, .live:
             guard pad.focused else { DeskTrace.state("focus-lost"); fail("跨屏焦点变化，已返回 Mac。"); return }
             guard now - timestamp < 0.5 else { DeskTrace.state("mac-watchdog"); fail("Windows 心跳超时，已返回 Mac。"); return }
@@ -496,14 +498,18 @@ private struct SenderReply: Decodable { let id: Int; let pos: Double?; let reaso
             DeskTrace.state("windows-accepted")
             hasMoved = false
             controlling = true
-            status = "指针在 Windows，按 Esc 返回。"
+            status = "指针在 Windows，按 ⌃ + 反引号返回。"
             timestamp = now
             hold = now
         } else if kind == "ralive", stage == .live { timestamp = now }
     }
 
     private func emit(_ kind: String, _ packet: SenderMessage) -> Bool {
-        guard let data = try? JSONEncoder().encode(packet) else { return false }
+        // A queued reverse event can run before the next permissions tick.
+        // Even a manual grant on the receiver never allows sending from a
+        // protected Mac field. Always permit the release message.
+        guard kind == "rleave" || canBegin(),
+              let data = try? JSONEncoder().encode(packet) else { return false }
         return send?(kind, data) == true
     }
     private func flush() {
@@ -529,9 +535,8 @@ private struct SenderReply: Decodable { let id: Int; let pos: Double?; let reaso
 
     func event(_ e: DeskPadEvent) {
         switch e {
-        case .escape, .lostFocus:
-            if case .lostFocus = e { DeskTrace.state("mac-resign") }
-            else { DeskTrace.state("mac-local-return") }
+        case .lostFocus:
+            DeskTrace.state("mac-resign")
             if stage != .off && stage != .idle { finish() }
             return
         default: break
@@ -554,6 +559,7 @@ private struct SenderReply: Decodable { let id: Int; let pos: Double?; let reaso
             guard (0...4).contains(index), stage == .live else { return }
             if !emit("rbutton", SenderMessage(id: nextID, button: index, down: down)) { fail("无法发送鼠标操作。") }
         case let .key(code,down):
+            if code == 53 && !escapeKey { return }
             flush()
             guard stage == .live, let vk = Self.virtual[code] else { return }
             if code != 9 { cancelPaste() }

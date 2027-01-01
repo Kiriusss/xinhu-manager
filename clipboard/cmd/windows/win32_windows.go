@@ -189,7 +189,7 @@ func (a *app) refreshTray() {
 		tip += " · 跨屏 Mac → Windows"
 	}
 	if a.hub.phase == padLive {
-		tip += " · 跨屏 Windows → Mac，Esc 返回"
+		tip += " · 跨屏 Windows → Mac · " + a.hub.switchHint()
 	}
 	if summary := a.mediaSummary(); summary != "" {
 		tip += " · " + summary

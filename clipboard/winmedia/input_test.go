@@ -55,6 +55,7 @@ func TestInputCrossAndReturn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			visit.SetEdgeReturn(true)
 			if _, exit, err := visit.Move(-m.dx, -m.dy); exit || err != nil {
 				t.Fatal("instant bounce")
 			}
@@ -73,6 +74,23 @@ func TestInputCrossAndReturn(t *testing.T) {
 	}
 }
 
+func TestManualVisitKeepsEdgeAndEscape(t *testing.T) {
+	v, d := startVisit(t)
+	v.SetEdgeReturn(false)
+	for range 3 {
+		if _, back, err := v.Move(-200, 0); err != nil || back || d.x != v.bounds[0] {
+			t.Fatal("manual visit returned at edge")
+		}
+	}
+	want := []inputEvent{keyEvent(0x1b, true), keyEvent(0x1b, false)}
+	if v.Key(0x1b, true) != nil || v.Key(0x1b, false) != nil || !slices.Equal(d.actions, want) || v.Check() != nil {
+		t.Fatal("Escape was not delivered as an ordinary key pair")
+	}
+	if _, back, err := v.Move(50, 0); err != nil || back || d.x != v.bounds[0]+50 {
+		t.Fatal("visit lost after Escape")
+	}
+}
+
 func TestInputValidation(t *testing.T) {
 	good := [4]int{0, 0, 1920, 1080}
 	for _, tc := range []struct {
@@ -88,7 +106,7 @@ func TestInputValidation(t *testing.T) {
 	if s, err := startInput(d, good, "right", .2); s != nil || err != errForeground || d.x != 0 || d.y != 0 {
 		t.Fatal("opened on forbidden desktop")
 	}
-	for _, key := range []int{-2, 0, 1, 0x1b, 0x5b, 0x5c, 0xe5, 0xe7, 0xff, 0x100} {
+	for _, key := range []int{-2, 0, 1, 0x5b, 0x5c, 0xe5, 0xe7, 0xff, 0x100} {
 		v, d := startVisit(t)
 		if v.Key(key, true) == nil || v.Check() == nil || len(d.actions) > 0 {
 			t.Fatalf("accepted invalid key %d", key)

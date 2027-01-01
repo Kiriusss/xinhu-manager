@@ -74,7 +74,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.12", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.13", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)

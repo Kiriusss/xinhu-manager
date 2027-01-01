@@ -85,6 +85,7 @@ func (a *app) advertise() bool {
 	}
 	a.hub.caps.Edge = desk.Side(a.prefs.Edge)
 	a.hub.caps.Duplex = true
+	a.hub.caps.EdgeSwitch = a.hub.caps.Input && a.prefs.EdgeSwitch
 	return a.bridgeJSON("caps", a.hub.caps)
 }
 
@@ -197,9 +198,9 @@ func (a *app) renderHub(hideHint bool) {
 	case !h.allowed:
 		text(h.guide, "请在 Mac 开启双向跨屏，并允许辅助功能。若看不到此选项，请升级 Mac 端。")
 	case h.phase == padLive && h.pause.Resuming():
-		text(h.guide, "请松开所有按键和鼠标按钮，稍停片刻后自动恢复跨屏。Esc 返回。")
+		text(h.guide, "请松开所有按键和鼠标按钮，稍停片刻后自动恢复跨屏。\r\n"+h.switchHint())
 	case h.phase == padLive && h.pause.Paused():
-		text(h.guide, "跨屏已暂停。请在 Mac 本机完成验证，或按 Esc 返回 Windows。")
+		text(h.guide, "跨屏已暂停。请在 Mac 本机完成验证。\r\n"+h.switchHint())
 	case h.phase == padLive:
 		text(h.guide, "指针已移到 Mac。"+h.switchHint())
 	case choice.id != 0 && h.quick.id == 0:
@@ -231,6 +232,7 @@ func (a *app) hubAction(id uintptr) bool {
 			h.gate = desk.Gate{}
 			h.inputStatus, h.lastEdgeFailure = "", ""
 			a.syncControl()
+			a.advertiseDuplex()
 		}
 		a.render()
 	case idMotionRate:

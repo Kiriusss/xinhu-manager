@@ -5,6 +5,8 @@ import AppKit
 @MainActor private final class TestDesk: DeskInputDevice {
     var trusted = true
     var secure = false
+    var consoleActive = true
+    var manual = false
     var paused = false
     var pointerActivity: UInt64 = 0
     func setPaused(_ paused: Bool) -> Bool {
@@ -24,14 +26,15 @@ import AppKit
     var activations = 0, deactivations = 0
     var canActivate = true
     func requestPermission() { requested += 1 }
-    func activate(screen: DeskDisplay) -> Bool {
+    func activate(screen: DeskDisplay, manual: Bool) -> Bool {
+        self.manual = manual
         guard canActivate else { return false }
         activations += 1
         activated = true
         return true
     }
     func emit(_ event: DeskEvent, flags: CGEventFlags) -> Bool {
-        precondition(activated && !paused && !secure)
+        precondition(activated && !paused && consoleActive && (!secure || manual))
         if failNextMove, case .move = event {
             failNextMove = false
             return false
@@ -202,6 +205,131 @@ import AppKit
         }
         precondition(desk.activations == desk.deactivations)
         print("PASS protected input, repeated prompts, stale ACKs, idle barrier, local takeover, exit and watchdog")
+    }
+
+    func manualInput() {
+        let first = String(repeating: "d", count: 64)
+        let other = String(repeating: "e", count: 64)
+        let s = service.sending
+        func advertise(_ edgeSwitch: Bool = false) {
+            receive("caps", ["input":true, "receive":true, "duplex":true, "securePause":true, "escapeKey":true,
+                             "edgeSwitch":edgeSwitch, "shot":true, "audio":true, "monitor":true, "action":true, "edge":"right"])
+        }
+        func manual(_ id: Int) {
+            receive("enter", ["id":id, "center":true, "edge":"right", "pos":0.5, "edgeReturn":true])
+        }
+        func hold(_ id: Int, _ gate: Int, after delta: Double = 0.1) {
+            now += delta
+            receive("hold", ["id":id, "gate":gate])
+        }
+        let foreground: [String:Any] = [kCGSessionOnConsoleKey:true, kCGSessionLoginDoneKey:true, kCGSessionUserIDKey:getuid()]
+        precondition(DeskQuartz.interactiveSession(foreground) && !DeskQuartz.interactiveSession(nil))
+        for change: [String:Any] in [["CGSSessionScreenIsLocked":true], [kCGSessionOnConsoleKey:false],
+                                     [kCGSessionLoginDoneKey:false], [kCGSessionUserIDKey:getuid()+1]] {
+            precondition(!DeskQuartz.interactiveSession(foreground.merging(change) { $1 }))
+        }
+        connect()
+        advertise()
+        service.enableInput(true)
+        service.setManualSecureInput(true)
+        precondition(!service.manualSecureInput)
+        // Existing confirmed preferences without the new grant still load.
+        defaults.set(Data(#"{"confirmed":true,"enabled":true,"display":1,"dwellMS":180}"#.utf8),
+                     forKey: "interconnect.duplex." + first)
+        connect(first)
+        advertise()
+        precondition(service.allowed && !service.manualSecureInput && service.dwellMS == 0 && s.dwellMS == 0)
+        precondition(reply["escapeKey"] as? Bool == true)
+        manual(1)
+        service.setManualSecureInput(true)
+        precondition(service.active && !service.manualSecureInput)
+        receive("leave", ["id":1])
+        service.setManualSecureInput(true)
+        connect(other)
+        advertise()
+        precondition(!service.manualSecureInput && !service.allowed)
+        connect(first)
+        advertise()
+        precondition(service.manualSecureInput && service.allowed)
+        desk.secure = true
+        service.refresh()
+        precondition(service.allowed && !s.enabled)
+        enter(1)
+        precondition(!service.active)
+        manual(2)
+        precondition(service.active && desk.manual && !service.authPaused)
+        let n = desk.events.count
+        move(2, -4000, 0)
+        receive("button", ["id":2,"button":0,"down":true])
+        receive("button", ["id":2,"button":0,"down":false])
+        receive("scroll", ["id":2,"x":0,"y":120])
+        for vk in [0x41,0x1B,0x73] { key(2,vk,true); key(2,vk,false) }
+        precondition(service.active && desk.events.count == n+10)
+        guard case .key(53, true, false) = desk.events[n+6].0, case .key(53, false, false) = desk.events[n+7].0
+        else { fatalError("missing escape") }
+        desk.secure = false
+        service.checkDeadlines()
+        precondition(service.active && s.enabled && !service.authPaused)
+        key(2,0xA4,true)
+        desk.secure = true
+        service.checkDeadlines()
+        precondition(service.authPaused && reply["gate"] as? Int == 1)
+        hold(2,1)
+        hold(2,1,after:0.25)
+        hold(2,2)
+        precondition(service.active && !service.authPaused && desk.manual)
+        // Local activity must yield without exiting or leaking a stale input.
+        desk.activity += 1
+        let count = desk.events.count
+        move(2, 45, 50)
+        precondition(service.authPaused && service.active && desk.events.count == count)
+        hold(2,3)
+        hold(2,3,after:0.25)
+        hold(2,4)
+        precondition(!service.authPaused && service.active)
+        key(2,0x1B,true)
+        key(2,0x1B,false)
+        precondition(desk.events.count == count+2 && desk.events.last!.1.isEmpty)
+        desk.consoleActive = false
+        service.checkDeadlines()
+        precondition(!service.allowed && !service.active && !s.enabled)
+        desk.consoleActive = true
+        desk.secure = false
+        service.refresh()
+        s.begin()
+        s.tick()
+        precondition(reply["edgeReturn"] as? Bool == false)
+        receive("raccept", ["id":reply["id"] as! Int])
+        for down in [true,false] {
+            pad.handler?(.key(53, down))
+            precondition(s.controlling && sent.last!.0 == "rkey" && reply["key"] as? Int == 27 && reply["down"] as? Bool == down)
+        }
+        desk.secure = true
+        let mark = sent.count
+        pad.handler?(.key(0,true))
+        precondition(!s.controlling && sent.count == mark+1 && sent.last!.0 == "rleave")
+        desk.secure = false
+        advertise(true)
+        precondition(service.dwellMS == 180 && s.dwellMS == 180)
+        enter(3)
+        desk.secure = true
+        service.checkDeadlines()
+        precondition(service.authPaused && !desk.manual)
+        receive("leave", ["id":3])
+        manual(4)
+        service.setManualSecureInput(false)
+        precondition(!service.manualSecureInput && !service.active && !service.allowed)
+        service.setManualSecureInput(true)
+        precondition(!service.manualSecureInput)
+        desk.secure = false
+        service.refresh()
+        service.setManualSecureInput(true)
+        service.enableInput(false)
+        service.enableInput(true)
+        precondition(!service.manualSecureInput)
+        service.forgetPair()
+        service.disconnect()
+        print("PASS manual input only for opted-in pair, closed-lid entry, Esc both ways, no seam, held-key drain, session lock and revocation")
     }
 
     func controls() {
@@ -526,7 +654,10 @@ import AppKit
             move(id, dx, dy)
             precondition(service.active && sent.last!.0 == "accept")
             switch index {
-            case 0: key(id, 0x1B, true)
+            case 0:
+                key(id, 0x1B, true)
+                precondition(service.active)
+                receive("leave", ["id":id])
             case 1: receive("leave", ["id":id])
             case 2: desk.activity += 1; service.checkDeadlines()
             default: now += 0.51; service.checkDeadlines()
@@ -730,7 +861,11 @@ import AppKit
         s.begin()
         s.tick()
         receive("raccept", ["id":3])
-        pad.handler?(.escape)
+        let escCount = sent.count
+        pad.handler?(.key(53, true))
+        pad.handler?(.key(53, false))
+        precondition(sent.count == escCount && s.controlling) // older Windows
+        s.shortcut()
         precondition(sent.last!.0 == "rleave" && !s.controlling)
         s.begin()
         s.tick()
@@ -849,7 +984,11 @@ import AppKit
         precondition(s.controlling && !service.active && sent.last!.0 == "return")
         caps(true, "left")
         precondition(s.controlling && service.allowed)
-        pad.handler?(.escape)
+        let escCount = sent.count
+        pad.handler?(.key(53, true))
+        pad.handler?(.key(53, false))
+        precondition(sent.count == escCount && s.controlling) // older Windows
+        s.shortcut()
         precondition(service.allowed && s.enabled && !s.controlling && !pad.started)
 
         // A changed layout, unlike a replayed caps frame, stops active input.
@@ -859,7 +998,8 @@ import AppKit
         precondition(!service.active && service.allowed && desk.events.last!.1.isEmpty)
         enter(4)
         key(4, 0x1B, true)
-        precondition(!service.active && service.allowed)
+        precondition(service.active && service.allowed)
+        receive("leave", ["id":4])
         service.setDwell(0)
         s.tick()
         pad.point = CGPoint(x: 0, y: 930)
@@ -974,6 +1114,7 @@ import AppKit
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         DeskTest(defaults: defaults).duplex()
+        DeskTest(defaults: defaults).manualInput()
         tests.quartz()
     }
 }

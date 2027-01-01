@@ -17,14 +17,15 @@ type Destination interface {
 }
 
 type Packet struct {
-	ID     uint64   `json:"id"`
-	Edge   Side     `json:"edge"`
-	Pos    *float64 `json:"pos"`
-	X      *int     `json:"x"`
-	Y      *int     `json:"y"`
-	Button *int     `json:"button"`
-	Key    *int     `json:"key"`
-	Down   *bool    `json:"down"`
+	ID         uint64   `json:"id"`
+	Edge       Side     `json:"edge"`
+	EdgeReturn bool     `json:"edgeReturn"`
+	Pos        *float64 `json:"pos"`
+	X          *int     `json:"x"`
+	Y          *int     `json:"y"`
+	Button     *int     `json:"button"`
+	Key        *int     `json:"key"`
+	Down       *bool    `json:"down"`
 }
 
 func ParsePacket(data []byte) (Packet, bool) {

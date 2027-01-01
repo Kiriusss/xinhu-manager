@@ -48,10 +48,10 @@ func keyEvent(vk int, down bool) inputEvent {
 
 func supportedKey(vk int) bool {
 	switch vk {
-	case 8, 9, 13, 32, 0x2d, 0x2e, 0x5d, 0x6a, 0x6b, 0x6d, 0x6e, 0x6f, 0xe2:
+	case 8, 9, 13, 0x1b, 32, 0x2d, 0x2e, 0x5d, 0x6a, 0x6b, 0x6d, 0x6e, 0x6f, 0xe2:
 		return true
 	}
-	// Escape, Windows keys, system, IME and packet keys stay local.
+	// Windows keys, system, IME and packet keys stay local.
 	return vk >= 0x21 && vk <= 0x28 || vk >= '0' && vk <= '9' || vk >= 'A' && vk <= 'Z' ||
 		vk >= 0x60 && vk <= 0x69 || vk >= 0x70 && vk <= 0x83 || vk >= 0xa0 && vk <= 0xa5 ||
 		vk >= 0xba && vk <= 0xc0 || vk >= 0xdb && vk <= 0xde
@@ -91,12 +91,13 @@ type inputDevice interface {
 // this object and the host must close it on session expiry, lost consent,
 // physical input, display changes, suspension, or emergency return.
 type Input struct {
-	device  inputDevice
-	bounds  [4]int
-	edge    string
-	x, y    int
-	buttons [5]bool
-	keys    [256]bool
+	device     inputDevice
+	bounds     [4]int
+	edge       string
+	edgeReturn bool
+	x, y       int
+	buttons    [5]bool
+	keys       [256]bool
 }
 
 func startInput(d inputDevice, r [4]int, edge string, pos float64) (*Input, error) {
@@ -146,6 +147,9 @@ func (s *Input) check(t target) error {
 func (s *Input) Check() error { return s.check(motion) }
 func (s *Input) stop() error  { s.Close(); return errInput }
 
+// Enable only for a visit where both peers opted into edge switching.
+func (s *Input) SetEdgeReturn(enabled bool) { s.edgeReturn = enabled }
+
 func (s *Input) Move(dx, dy int) (float64, bool, error) {
 	if dx < -8192 || dx > 8192 || dy < -8192 || dy > 8192 {
 		return 0, false, s.stop()
@@ -157,7 +161,7 @@ func (s *Input) Move(dx, dy int) (float64, bool, error) {
 	leaving := s.edge == "left" && x < r[0] || s.edge == "right" && x >= r[2] || s.edge == "top" && y < r[1] || s.edge == "bottom" && y >= r[3]
 	s.x = min(r[2]-1, max(r[0], x))
 	s.y = min(r[3]-1, max(r[1], y))
-	if leaving {
+	if s.edgeReturn && leaving {
 		pos := float64(s.y-r[1]) / float64(r[3]-r[1]-1)
 		if s.edge == "top" || s.edge == "bottom" {
 			pos = float64(s.x-r[0]) / float64(r[2]-r[0]-1)

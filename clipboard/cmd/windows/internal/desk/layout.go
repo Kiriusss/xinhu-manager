@@ -240,7 +240,7 @@ func (l *Lease) Hold(now time.Time) bool {
 
 // Sided modifier codes are in the scan and extended flags of WM_KEY*.
 // Alt and Win keep their sides so the Mac can distinguish ⌘ and ⌥.
-// Esc stays local. Windows-reserved shortcuts remain with the OS.
+// Windows-reserved shortcuts remain with the OS.
 func VirtualKey(vk, lParam uintptr) int {
 	right := lParam&(1<<24) != 0
 	switch vk {
@@ -259,7 +259,7 @@ func VirtualKey(vk, lParam uintptr) int {
 			return 0xa5
 		}
 		return 0xa4
-	case 0x1b, 0xe5, 0xe7:
+	case 0xe5, 0xe7:
 		return 0
 	}
 	if vk < 8 || vk > 0xfe {

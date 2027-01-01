@@ -47,7 +47,7 @@ func (a *app) chooseDuplex() {
 		}
 		session, pair := a.state.Session, a.state.PairID
 		h.choosing = true
-		ok := dialog(a.hwnd, "与这台已配对的 Mac 开启双向跨屏？\r\n\r\n两台电脑的键盘和鼠标都可以移到另一块屏幕。将为这对设备记住此选择，重连或解锁后自动恢复。\r\n\r\n按 Esc 或再次按切屏键即可返回，触碰目标电脑的键鼠也可结束当前跨屏。取消勾选可随时关闭。", 0x134) == 6
+		ok := dialog(a.hwnd, "与这台已配对的 Mac 开启双向跨屏？\r\n\r\n两台电脑的键盘和鼠标都可以移到另一块屏幕。将为这对设备记住此选择，重连或解锁后自动恢复。\r\n\r\n再按一次切屏键可返回。取消勾选可随时关闭。", 0x134) == 6
 		h.choosing = false
 		if !ok || !a.duplexAvailable() || a.state.Session != session || a.state.PairID != pair {
 			a.render()
@@ -60,19 +60,24 @@ func (a *app) chooseDuplex() {
 		}
 	}
 	a.restoreDuplex()
+	a.advertiseDuplex()
+	a.render()
+}
+
+func (a *app) advertiseDuplex() {
 	if a.sharingAllowed() && !a.advertise() {
-		h.caps.SetDuplex(false)
+		a.hub.caps.SetDuplex(false)
 		a.syncControl()
 		a.clipStatus = "连接繁忙，跨屏已暂挂。重新连接后将自动恢复。"
 	}
-	a.render()
 }
 
 func (a *app) acceptDuplex(data []byte) {
 	h := &a.hub
-	enabled, compatible := desk.AllowDuplex(data)
+	enabled, compatible, escapeKey := desk.AllowDuplex(data)
 	h.legacy = !compatible
 	h.allowed = enabled && h.caps.DuplexReady(true) && a.duplexAvailable() && desk.BoundTo(a.prefs.DuplexPair, a.state.PairID)
+	h.escapeKey = h.allowed && escapeKey
 	if !h.allowed {
 		a.returnInput(false)
 	}

@@ -47,17 +47,17 @@ func (k *quickKey) unregister(hwnd uintptr) {
 func (h *padControl) switchHint() string {
 	if h.sides.hook != 0 {
 		if h.quick.id != 0 {
-			return h.quick.label + " 或双侧键切屏，Esc 返回。"
+			return h.quick.label + " 或双侧键切屏，再按一次返回。"
 		}
-		return "双侧键一起按切屏，Esc 返回。"
+		return "双侧键一起按切屏，再按一次返回。"
 	}
 	if h.quick.id != 0 {
-		return h.quick.label + " 切屏，Esc 返回。"
+		return h.quick.label + " 切屏，再按一次返回。"
 	}
 	if h.hotkey {
-		return "Ctrl + 反引号切换屏幕，Esc 返回。"
+		return "Ctrl + 反引号切屏，再按一次返回。"
 	}
-	return "点「切换屏幕」进入，Esc 返回。"
+	return "点「切换屏幕」进入。切换到其他 Windows 窗口可返回。"
 }
 func (h *padControl) switchKey(id uintptr) bool {
 	return id != 0 && id == h.quick.id || id == switchHotkey && h.hotkey

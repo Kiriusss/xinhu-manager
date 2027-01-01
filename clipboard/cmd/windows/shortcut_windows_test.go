@@ -153,6 +153,33 @@ func TestManualSwitchKeepsSafetyTimerOnlyWhileActive(t *testing.T) {
 	}
 }
 
+func TestEscapeAndAltF4StayOnPeer(t *testing.T) {
+	h := padControl{phase: padLive, hotkey: true, quick: lookupShortcut("ctrl-alt-shift-f9")}
+	const alt = 1 << 29
+	if h.forwardKey(0x1b, 0, true) != 0 || h.forwardKey(0x73, alt, true) != 0 || h.forwardKey(0x73, 0, true) != 0x73 {
+		t.Fatal("legacy peer or plain F4")
+	}
+	h.pressed[0xa4] = true
+	if h.forwardKey(0x73, 0, true) != 0 {
+		t.Fatal("missed held Alt on legacy peer")
+	}
+	h.escapeKey = true
+	for _, down := range []bool{true, false} {
+		if h.forwardKey(0x1b, 0, down) != 0x1b || h.forwardKey(0x73, alt, down) != 0x73 {
+			t.Fatal("lost Escape or Alt+F4")
+		}
+	}
+	h.pause.Observe(1)
+	for _, key := range []uintptr{0x1b, 0x73} {
+		if h.forwardKey(key, alt, true) != 0 || h.pausedReturn(key) {
+			t.Fatal("pause leaked input or returned on an ordinary key")
+		}
+	}
+	if !h.matchesSwitch(0x78, 7) || !h.matchesSwitch(0xc0, 2) || strings.Contains(h.switchHint(), "Esc") {
+		t.Fatal("wrong return gesture")
+	}
+}
+
 func TestForegroundReturnChords(t *testing.T) {
 	for _, quick := range quickKeys {
 		for _, phase := range []int{padOff, padOffer, padPending, padLive} {
@@ -162,7 +189,7 @@ func TestForegroundReturnChords(t *testing.T) {
 					for bit, k := range []int{0xa4, 0xa2, 0xa0, 0x5b} {
 						h.pressed[k+side] = mask&(1<<bit) != 0
 					}
-					for _, key := range []int{0x20, 'Q', 'C', 'V', 'S', 0xc0, 0x71, 0x72, 0x77, 0x78, 0x7c} {
+					for _, key := range []int{0x1b, 0x20, 'Q', 'C', 'V', 'S', 0xc0, 0x71, 0x72, 0x73, 0x77, 0x78, 0x7c} {
 						want := phase == padLive && ((key == 0xc0 && mask == 2) || (quick.id != 0 && key == int(quick.vk) && mask == int(quick.modifiers&15)))
 						if h.returnChord(key) != want {
 							t.Fatalf("phase=%d %s mask=%d side=%d key=%d", phase, quick.name, mask, side, key)
