@@ -266,6 +266,9 @@ func (a *activation) runBridge(ctx context.Context, cancel context.CancelFunc, s
 			if cmd.Session != id {
 				continue
 			}
+			if a.server && a.watch != nil {
+				a.activity.touch(cmd.Kind)
+			}
 			if fast && !a.server {
 				if cmd.Kind == "enter" {
 					tx = motionTx{offset: offset{visit: motionVisit(cmd.Data)}}

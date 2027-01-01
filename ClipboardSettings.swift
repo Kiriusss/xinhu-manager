@@ -203,7 +203,7 @@ struct ClipboardSettings: View {
         case .starting: "正在启动剪贴板服务…"
         case .forgetting: "正在解除配对…"
         case .paused: "已暂停。恢复后只同步新复制的内容。"
-        case .connected: "\(Self.isTailnet(sync.address) ? "Tailscale" : "局域网")  ·  \(sync.address)"
+        case .connected: sync.localRoute.isEmpty ? "\(Self.isTailnet(sync.address) ? "Tailscale" : "局域网")  ·  \(sync.address)" : sync.localRoute
         case .confirm: "来自 Windows 的配对请求  ·  \(sync.address)"
         case .waiting, .pairing, .error: sync.message
         }

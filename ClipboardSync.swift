@@ -210,6 +210,7 @@ final class ClipboardSync: NSObject, ObservableObject {
     @Published private(set) var status: Status = .unpaired
     @Published private(set) var paired: Bool
     @Published private(set) var address = ""
+    @Published private(set) var localRoute = ""
     @Published private(set) var code = ""
     @Published private(set) var message = ""
     @Published private(set) var receivedAt: Date?
@@ -522,6 +523,21 @@ final class ClipboardSync: NSObject, ObservableObject {
     }
 
     private func handle(_ event: ClipEvent) {
+        if event.event == "route" {
+            guard status == .connected, let session, event.session == session else { return }
+            switch event.kind {
+            case "switch":
+                DeskTrace.state("wired-handover")
+                localRoute = "正在切换到有线网络"
+            case "wired", "lan":
+                guard let ip = event.address, !ip.isEmpty else { return }
+                let wired = event.kind == "wired"
+                DeskTrace.state(wired ? "route-wired" : "route-lan")
+                localRoute = "\(wired ? "有线" : "局域网")  ·  Mac \(ip)  →  Windows \(address)"
+            default: break
+            }
+            return
+        }
         if event.event == "bridge" {
             guard let kind = event.kind, let data = event.data else { return }
             // Socket and clipboard pipes are independent: initial capabilities
@@ -574,6 +590,7 @@ final class ClipboardSync: NSObject, ObservableObject {
         status = next
         message = event.message ?? ""
         address = event.address ?? ""
+        localRoute = ""
         code = event.code ?? ""
         if next == .connected || next == .waiting {
             paired = true

@@ -131,7 +131,12 @@ func (a *activation) listenSet(ctx context.Context, addresses []string) (*tls.Co
 	}
 	ev.Address = strings.Join(bound, ",")
 	a.notify(ev)
-	ticker := time.NewTicker(10 * time.Second)
+	// Detect a DHCP address appearing while Windows is already retrying.
+	refresh := 10 * time.Second
+	if a.watch != nil && !a.pairing() {
+		refresh = 2 * time.Second
+	}
+	ticker := time.NewTicker(refresh)
 	defer ticker.Stop()
 	for {
 		select {
@@ -142,6 +147,13 @@ func (a *activation) listenSet(ctx context.Context, addresses []string) (*tls.Co
 				return nil, nil
 			}
 		case raw := <-incoming:
+			// The previous address is first in the Windows cache. Decline
+			// it briefly only for this peer and only if we bound the preferred
+			// address too. The client then tries the next address immediately.
+			if !a.pairing() && a.preference.deferOther(time.Now(), bound, raw.LocalAddr().(*net.TCPAddr).IP.String(), peer(raw)) {
+				raw.Close()
+				continue
+			}
 			conn := tls.Server(raw, a.tlsConfig())
 			if handshake(ctx, conn) == nil {
 				return conn, nil

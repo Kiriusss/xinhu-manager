@@ -66,6 +66,7 @@ type node struct {
 	save                     func([]byte) error
 	port                     int
 	local                    func() []string
+	watch                    func(context.Context, string, string) <-chan routeSample
 	loopback                 bool // only enabled by isolated tests
 	pairTimeout, retry, ping time.Duration
 }
@@ -82,7 +83,9 @@ func RunClient(ctx context.Context, commands <-chan Command, emit func(Event), l
 }
 
 func RunServer(ctx context.Context, commands <-chan Command, emit func(Event), load func() ([]byte, error), save func([]byte) error) {
-	newNode(true, load, save).run(ctx, commands, emit)
+	n := newNode(true, load, save)
+	n.watch = watchRoute
+	n.run(ctx, commands, emit)
 }
 
 func state(status, message string) Event {
@@ -90,6 +93,8 @@ func state(status, message string) Event {
 }
 
 type activation struct {
+	preference wiredPreference
+	activity   routeActivity
 	*node
 	ctx             context.Context
 	cancel          context.CancelFunc

@@ -188,6 +188,9 @@ func (a *activation) receiveBridge(ctx context.Context, side *tls.Conn, lane *mo
 	var lastAckSeq uint32
 	var announced bool
 	emit := func(kind string, data []byte) bool {
+		if a.server && a.watch != nil {
+			a.activity.touch(kind)
+		}
 		select {
 		case a.events <- Event{Event: "bridge", Kind: kind, Data: data, Session: id}:
 			return true

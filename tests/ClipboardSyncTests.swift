@@ -50,6 +50,8 @@ import AppKit
                 precondition(FileManager.default.fileExists(atPath:config.path))
                 try emit(["event":"state","status":"connected","imageReceipts":true,"bridge":true,
                           "pairID":String(repeating:"a", count:64),"session":session,"address":"192.168.1.2"])
+                try emit(["event":"route","session":session,"kind":"wired","address":"192.168.1.17"])
+                try emit(["event":"route","session":"stale","kind":"lan","address":"192.168.1.18"])
                 let caps = Data(#"{"input":false,"monitor":false,"audio":false,"shot":true,"action":false}"#.utf8)
                 try emit(["event":"bridge","session":session,"kind":"caps","data":caps.base64EncodedString()])
                 try emit(["event":"clip","session":"old","kind":"text","data":"YQ=="])
@@ -209,6 +211,8 @@ import AppKit
         sync.confirm(sync.code)
         try await wait { sync.status == .connected }
         try await Task.sleep(for:.milliseconds(500))
+        precondition(sync.localRoute == "有线  ·  Mac 192.168.1.17  →  Windows 192.168.1.2")
+        print("PASS authenticated session route display and stale path rejection")
         precondition(board.string(forType:.string) == "pre-existing")
         let text = String(repeating:"🦊/连接\n",count:50_000)
         copy(text)

@@ -56,6 +56,9 @@ func freePort(t *testing.T) int {
 }
 
 func spawn(t *testing.T, server bool, port int, store *memoryStore, timeout time.Duration) *endpoint {
+	return spawnConfigured(t, server, port, store, timeout, nil)
+}
+func spawnConfigured(t *testing.T, server bool, port int, store *memoryStore, timeout time.Duration, configure func(*node)) *endpoint {
 	n := newNode(server, store.load, store.save)
 	n.local = func() []string { return []string{localhost} }
 	n.port = port
@@ -63,6 +66,9 @@ func spawn(t *testing.T, server bool, port int, store *memoryStore, timeout time
 	n.pairTimeout = timeout
 	n.retry = 50 * time.Millisecond
 	n.ping = time.Second
+	if configure != nil {
+		configure(n)
+	}
 	e := &endpoint{t, store, make(chan Command, 8), make(chan Event, 64)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

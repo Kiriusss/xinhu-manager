@@ -10,6 +10,8 @@ import (
 	"errors"
 	"image/png"
 	"io"
+	"net"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -189,6 +191,15 @@ func (a *activation) sync(conn *tls.Conn, v2, v3, peerFiles bool) error {
 		go a.runBridge(ctx, cancel, side, lane, id)
 	}
 	incoming, writes := make(chan frame), make(chan frame)
+	var routes <-chan routeSample
+	var move migration
+	var advertised chan string
+	var localIP string
+	if a.server && a.watch != nil && a.localBridge(conn) {
+		localIP = conn.LocalAddr().(*net.TCPAddr).IP.String()
+		routes = a.watch(ctx, localIP, peer(conn))
+		advertised = make(chan string, 1)
+	}
 	go func() {
 		defer cancel()
 		for {
@@ -214,6 +225,14 @@ func (a *activation) sync(conn *tls.Conn, v2, v3, peerFiles bool) error {
 				conn.SetWriteDeadline(time.Now().Add(3 * a.ping))
 				if writeFrame(conn, f.kind, f.data) != nil {
 					return
+				}
+				if advertised != nil && f.kind == addressFrame {
+					first, _, _ := strings.Cut(string(f.data), ",")
+					select {
+					case advertised <- first:
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
 		}
@@ -247,6 +266,34 @@ func (a *activation) sync(conn *tls.Conn, v2, v3, peerFiles bool) error {
 		select {
 		case <-ctx.Done():
 			return errConnect
+		case ip := <-advertised:
+			move.announce(ip, time.Now())
+		case s := <-routes:
+			now := time.Now()
+			if s.device != "" && (s.device != move.last.device || s.wired != move.last.wired) {
+				kind := "lan"
+				if s.wired {
+					kind = "wired"
+				}
+				a.notify(Event{Event: "route", Kind: kind, Address: localIP, Session: id})
+			}
+			move.last = s
+			busy := a.activity.busy(now) || files.migratingBusy() || len(a.outgoing) > 0 || len(a.interactive) > 0 || awaiting != 0 || pendingWrite != 0
+			send, switchNow := move.consider(now, s, &a.preference, peer(conn), busy)
+			if send && len(files.pending) == 0 {
+				live := a.local()
+				if !slices.Contains(live, s.candidate) {
+					continue
+				}
+				ips := ordered(append([]string{s.candidate}, live...))
+				if a.validAddresses(ips) {
+					files.queue(addressFrame, []byte(strings.Join(ips, ",")))
+				}
+			}
+			if switchNow {
+				a.notify(Event{Event: "route", Kind: "switch", Session: id})
+				return errConnect
+			}
 		case out <- next:
 			files.pending[0] = frame{}
 			files.pending = files.pending[1:]
@@ -279,6 +326,9 @@ func (a *activation) sync(conn *tls.Conn, v2, v3, peerFiles bool) error {
 			}
 			files.ctrl(imageResultFrame, result.ImageID, []byte{flag})
 		case f := <-incoming:
+			if routes != nil && f.kind != pingFrame {
+				move.busyUntil = time.Now().Add(2 * time.Second)
+			}
 			switch f.kind {
 			case pingFrame:
 			case addressFrame:
@@ -338,6 +388,9 @@ func (a *activation) sync(conn *tls.Conn, v2, v3, peerFiles bool) error {
 				files.queue(screenshotFrame, c.Data)
 			}
 		case c := <-local:
+			if routes != nil {
+				move.busyUntil = time.Now().Add(2 * time.Second)
+			}
 			if c.Session != id {
 				continue
 			}
