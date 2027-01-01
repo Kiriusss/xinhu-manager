@@ -152,3 +152,34 @@ func TestManualSwitchKeepsSafetyTimerOnlyWhileActive(t *testing.T) {
 		}
 	}
 }
+
+func TestForegroundReturnChords(t *testing.T) {
+	for _, quick := range quickKeys {
+		for _, phase := range []int{padOff, padOffer, padPending, padLive} {
+			for mask := 0; mask < 16; mask++ {
+				for side := 0; side <= 1; side++ {
+					h := padControl{phase: phase, quick: quick, hotkey: true}
+					for bit, k := range []int{0xa4, 0xa2, 0xa0, 0x5b} {
+						h.pressed[k+side] = mask&(1<<bit) != 0
+					}
+					for _, key := range []int{0x20, 'Q', 'C', 'V', 'S', 0xc0, 0x71, 0x72, 0x77, 0x78, 0x7c} {
+						want := phase == padLive && ((key == 0xc0 && mask == 2) || (quick.id != 0 && key == int(quick.vk) && mask == int(quick.modifiers&15)))
+						if h.returnChord(key) != want {
+							t.Fatalf("phase=%d %s mask=%d side=%d key=%d", phase, quick.name, mask, side, key)
+						}
+						h.pressed[key] = true
+						if h.returnChord(key) {
+							t.Fatal("key repeat triggered return")
+						}
+						h.pressed[key] = false
+					}
+				}
+			}
+		}
+	}
+	h := padControl{phase: padLive}
+	h.pressed[0xa2] = true
+	if h.returnChord(0xc0) || h.returnChord(0) || h.returnChord(256) {
+		t.Fatal("unregistered switch")
+	}
+}

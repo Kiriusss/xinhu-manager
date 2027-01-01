@@ -35,13 +35,15 @@ type pointerDevice interface {
 type systemPointer struct{}
 
 func (systemPointer) mouse(hwnd uintptr) bool {
-	// No INPUTSINK and no keyboard registration. The receiver separately
-	// subscribes to presence only after this foreground session has ended.
-	device := rawDevice{Page: 1, Usage: 2, Target: hwnd}
+	// The keyboard follows foreground focus (NULL target, no INPUTSINK).
+	// Keep ordinary WM_KEY*/WM_SYSKEY* delivery, but during this visit
+	// Windows should not route registered application hotkeys elsewhere.
+	// Both registrations have the same lifetime as the foreground pin.
+	devices := [2]rawDevice{{Page: 1, Usage: 2, Target: hwnd}, {Page: 1, Usage: 6, Flags: 0x200}} // RIDEV_NOHOTKEYS
 	if hwnd == 0 {
-		device.Flags = 1
-	} // RIDEV_REMOVE
-	ok, _, _ := registerMouse.Call(uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device))
+		devices[0].Flags, devices[1].Flags = 1, 1 // RIDEV_REMOVE, both targets NULL
+	}
+	ok, _, _ := registerMouse.Call(uintptr(unsafe.Pointer(&devices[0])), 2, unsafe.Sizeof(devices[0]))
 	return ok != 0
 }
 
@@ -131,8 +133,21 @@ func (a *app) relativeMouse(handle uintptr) {
 	if !a.inputActive() {
 		return
 	}
+	// The focus-only keyboard registration also produces WM_INPUT.
+	// Never read its payload or forward it twice. Its layout is shorter
+	// than RAWMOUSE and must not be mistaken for loss of the pointer.
+	var hdr rawHeader
+	n := uint32(unsafe.Sizeof(hdr))
+	read, _, _ := readMouse.Call(handle, 0x10000005, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&n)), unsafe.Sizeof(hdr)) // RID_HEADER
+	if read != unsafe.Sizeof(hdr) || hdr.WP != 0 || hdr.Type > 1 {
+		a.leaveControl(nil)
+		return
+	}
+	if hdr.Type == 1 {
+		return
+	}
 	var report mouseReport
-	n := uint32(unsafe.Sizeof(report))
+	n = uint32(unsafe.Sizeof(report))
 	count, _, _ := readMouse.Call(handle, 0x10000003, uintptr(unsafe.Pointer(&report)), uintptr(unsafe.Pointer(&n)), unsafe.Sizeof(report.header)) // RID_INPUT
 	if count != unsafe.Sizeof(report) || report.header.Type != 0 || report.header.WP != 0 {
 		a.leaveControl(nil)

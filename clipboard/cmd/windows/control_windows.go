@@ -587,6 +587,13 @@ func (a *app) padKey(w, l uintptr, down bool) {
 	if !down && !h.pressed[key] {
 		return
 	}
+	// RIDEV_NOHOTKEYS includes our own registered shortcuts. Handle
+	// their ordinary foreground keydowns here when WM_HOTKEY is absent.
+	if down && l&(1<<30) == 0 && h.returnChord(key) {
+		h.returned = time.Now() // also debounce a queued WM_HOTKEY
+		a.leaveControl(nil)
+		return
+	}
 	if key == 'V' && down && desk.CommandOnly(&h.pressed) {
 		if h.pressed[key] {
 			return

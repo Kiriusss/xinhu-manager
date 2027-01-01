@@ -63,6 +63,22 @@ func (h *padControl) switchKey(id uintptr) bool {
 	return id != 0 && id == h.quick.id || id == switchHotkey && h.hotkey
 }
 
+// Match only a registered switch and only modifiers pressed in the
+// current foreground visit. Ignore MOD_NOREPEAT when comparing masks.
+func (h *padControl) returnChord(key int) bool {
+	if h.phase != padLive || key < 1 || key >= len(h.pressed) || h.pressed[key] {
+		return false
+	}
+	var mods uintptr
+	for i, pair := range [4][2]int{{0xa4, 0xa5}, {0xa2, 0xa3}, {0xa0, 0xa1}, {0x5b, 0x5c}} {
+		if h.pressed[pair[0]] || h.pressed[pair[1]] {
+			mods |= 1 << i
+		}
+	}
+	return (h.hotkey && key == 0xc0 && mods == 2) ||
+		(h.quick.id != 0 && uintptr(key) == h.quick.vk && mods == h.quick.modifiers&15)
+}
+
 func (a *app) chooseShortcut() {
 	h := &a.hub
 	if !h.canChangeSwitch() {

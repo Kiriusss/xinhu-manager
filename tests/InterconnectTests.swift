@@ -243,6 +243,44 @@ import AppKit
         service.disconnect()
         print("PASS two-sided opt-in, key remaps and repeats, drag, scroll, release, stale packets, heartbeat, local takeover")
     }
+    func windowsShortcuts() {
+        connect()
+        caps()
+        service.enableInput(true)
+        enter(1)
+        precondition(service.active)
+        for (modifier, code, flag): (Int, CGKeyCode, CGEventFlags) in [
+            (0xA4, 55, .maskCommand), (0xA5, 54, .maskCommand),
+            (0x5B, 58, .maskAlternate), (0x5C, 61, .maskAlternate)
+        ] {
+            for (vk, target): (Int, CGKeyCode) in [(0x20, 49), (0x09, 48)] {
+                if vk == 0x09 && flag != .maskCommand { continue }
+                // Releasing the modifier first must also clear the flag
+                // on the subsequent Space or Tab release.
+                for modifierFirst in [false, true] {
+                    let start = desk.events.count
+                    key(1, modifier, true)
+                    key(1, vk, true)
+                    key(1, modifierFirst ? modifier : vk, false)
+                    key(1, modifierFirst ? vk : modifier, false)
+                    let expected: [(CGKeyCode, Bool, CGEventFlags)] = [
+                        (code, true, flag), (target, true, flag),
+                        (modifierFirst ? code : target, false, modifierFirst ? [] : flag),
+                        (modifierFirst ? target : code, false, [])
+                    ]
+                    precondition(service.active && desk.events.count == start + expected.count)
+                    for ((event, flags), (keyCode, down, mask)) in zip(desk.events.dropFirst(start), expected) {
+                        guard case .key(keyCode, down, false) = event else { fatalError() }
+                        precondition(flags == mask)
+                    }
+                }
+            }
+        }
+        let before = desk.events.count
+        service.disconnect()
+        precondition(!service.active && desk.events.count == before)
+        print("PASS Windows left/right Alt+Space, Win+Space and Alt+Tab map to Command/Option with both release orders")
+    }
     func clipboardShortcut() {
         func configured(_ params: [Int], enabled: Bool = true) -> DeskSelectionShortcut? {
             .configured(in: ["31": ["enabled": enabled, "value": ["type": "standard", "parameters": params]]])
@@ -817,6 +855,7 @@ import AppKit
     @MainActor static func main() {
         let tests = DeskTest()
         tests.controls()
+        DeskTest().windowsShortcuts()
         DeskTest().clipboardShortcut()
         DeskTest().switchEntry()
         DeskTest().optionalEdgeReturn()
