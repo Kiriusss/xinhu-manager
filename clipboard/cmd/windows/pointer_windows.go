@@ -206,7 +206,9 @@ func (a *app) pointerMotion(now time.Time, flush bool) bool {
 		// queue capacity available for key releases and the heartbeat.
 		delay := interval - now.Sub(p.lastSent)
 		if len(a.commands) >= 4 {
-			delay = interval
+			// Check again as soon as the queue can drain without adding
+			// another full interval to a nearly due sample.
+			delay = max(delay, time.Millisecond)
 		}
 		if delay > 0 {
 			p.schedule(a.hwnd, id, delay)

@@ -283,13 +283,20 @@ func (a *app) checkOffer(now time.Time) {
 	a.beginControl()
 }
 
+// Reuse the resolved entry points on every raw report. The focus and
+// visibility values themselves must always be read fresh.
+var (
+	padFocus   = user.NewProc("GetFocus")
+	padVisible = user.NewProc("IsWindowVisible")
+)
+
 func (a *app) focused() bool {
 	hwnd, _, _ := foreground.Call()
-	focus, _, _ := user.NewProc("GetFocus").Call()
+	focus, _, _ := padFocus.Call()
 	if a.hub.pad == 0 || hwnd != a.hub.pad || focus != a.hub.pad {
 		return false
 	}
-	shown, _, _ := user.NewProc("IsWindowVisible").Call(a.hub.pad)
+	shown, _, _ := padVisible.Call(a.hub.pad)
 	return shown != 0
 }
 
@@ -457,7 +464,7 @@ func (a *app) endControl(pos *float64, retry bool) {
 	// Restore only the window from which this crossing began, and only
 	// while the pad still owns focus. Never displace a newer user choice.
 	if prior != 0 && prior != h.pad && a.focused() {
-		shown, _, _ := user.NewProc("IsWindowVisible").Call(prior)
+		shown, _, _ := padVisible.Call(prior)
 		iconic, _, _ := user.NewProc("IsIconic").Call(prior)
 		if shown != 0 && iconic == 0 {
 			user.NewProc("SetForegroundWindow").Call(prior)

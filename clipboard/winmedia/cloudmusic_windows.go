@@ -8,8 +8,8 @@ import (
 	"unsafe"
 )
 
-// Desktop WinRT, Windows.Media.Control (Windows 10 1809+). Reuse the
-// WASAPI COM helpers. No subscriptions, track metadata or idle polling.
+// Desktop WinRT, Windows.Media.Control (Windows 10 1809+). No subscriptions
+// or idle polling. Only the local, short-lived indicator requests metadata.
 var (
 	combase        = systemDLL("combase.dll")
 	roInit         = combase.NewProc("RoInitialize")
@@ -26,6 +26,10 @@ var (
 // The same IAsyncOperation ABI returns either an interface or a boolean.
 // Wait on the worker's MTA only, bounded by the original gesture deadline.
 func mediaResult(ctx context.Context, op *com, out unsafe.Pointer) bool {
+	return awaitMedia(ctx, op, 8, out) // IAsyncOperation.GetResults
+}
+
+func awaitMedia(ctx context.Context, op *com, getResults int, out unsafe.Pointer) bool {
 	defer op.release()
 	var info *com
 	hr, _, _ := syscall.SyscallN(op.method(0), op.self(), uintptr(unsafe.Pointer(&iidAsyncInfo)), uintptr(unsafe.Pointer(&info)))
@@ -40,7 +44,7 @@ func mediaResult(ctx context.Context, op *com, out unsafe.Pointer) bool {
 			return false
 		}
 		if status == 1 { // Completed
-			hr, _, _ = syscall.SyscallN(op.method(8), op.self(), uintptr(out)) // GetResults
+			hr, _, _ = syscall.SyscallN(op.method(getResults), op.self(), uintptr(out))
 			return int32(hr) >= 0
 		}
 		select {
@@ -52,30 +56,34 @@ func mediaResult(ctx context.Context, op *com, out unsafe.Pointer) bool {
 	}
 }
 
-func mediaSessions(ctx context.Context) *com {
-	class, _ := syscall.UTF16FromString("Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager")
+func mediaFactory(className string, iid *syscall.GUID) *com {
+	class, _ := syscall.UTF16FromString(className)
 	var name uintptr
 	hr, _, _ := hstringCreate.Call(uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)-1), uintptr(unsafe.Pointer(&name)))
 	if int32(hr) < 0 {
 		return nil
 	}
 	defer hstringDelete.Call(name)
-	var factory, op, manager, sessions *com
-	hr, _, _ = roFactory.Call(name, uintptr(unsafe.Pointer(&iidSMTCStatics)), uintptr(unsafe.Pointer(&factory)))
-	if int32(hr) < 0 || factory == nil {
-		return nil
-	}
-	defer factory.release()
-	hr, _, _ = syscall.SyscallN(factory.method(6), factory.self(), uintptr(unsafe.Pointer(&op))) // RequestAsync
-	if int32(hr) < 0 || op == nil || !mediaResult(ctx, op, unsafe.Pointer(&manager)) || manager == nil {
-		return nil
-	}
-	defer manager.release()
-	hr, _, _ = syscall.SyscallN(manager.method(7), manager.self(), uintptr(unsafe.Pointer(&sessions))) // GetSessions
+	var factory *com
+	hr, _, _ = roFactory.Call(name, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&factory)))
 	if int32(hr) < 0 {
 		return nil
 	}
-	return sessions
+	return factory
+}
+
+func mediaManager(ctx context.Context) *com {
+	factory := mediaFactory("Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager", &iidSMTCStatics)
+	if factory == nil {
+		return nil
+	}
+	defer factory.release()
+	var op, manager *com
+	hr, _, _ := syscall.SyscallN(factory.method(6), factory.self(), uintptr(unsafe.Pointer(&op))) // RequestAsync
+	if int32(hr) < 0 || op == nil || !mediaResult(ctx, op, unsafe.Pointer(&manager)) || manager == nil {
+		return nil
+	}
+	return manager
 }
 
 // Match the desktop client's entire source ID, even when paused. A browser
@@ -93,13 +101,19 @@ func isCloudMusic(id uintptr) bool {
 }
 
 func cloudMusicSession(ctx context.Context) *com {
-	sessions := mediaSessions(ctx)
-	if sessions == nil {
+	manager := mediaManager(ctx)
+	if manager == nil {
+		return nil
+	}
+	defer manager.release()
+	var sessions *com
+	hr, _, _ := syscall.SyscallN(manager.method(7), manager.self(), uintptr(unsafe.Pointer(&sessions))) // GetSessions
+	if int32(hr) < 0 || sessions == nil {
 		return nil
 	}
 	defer sessions.release()
 	var size uint32
-	hr, _, _ := syscall.SyscallN(sessions.method(7), sessions.self(), uintptr(unsafe.Pointer(&size))) // IVectorView.Size
+	hr, _, _ = syscall.SyscallN(sessions.method(7), sessions.self(), uintptr(unsafe.Pointer(&size))) // IVectorView.Size
 	if int32(hr) < 0 {
 		return nil
 	}

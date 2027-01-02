@@ -53,8 +53,8 @@ func TestMotionRates(t *testing.T) {
 		if MotionRate(hz, false) != 125 {
 			t.Fatal("legacy rate", hz)
 		}
-		want := 500
-		if hz == 125 || hz == 250 || hz == 1000 {
+		want := 1000
+		if hz == 125 || hz == 250 || hz == 500 {
 			want = hz
 		}
 		if MotionRate(hz, true) != want {

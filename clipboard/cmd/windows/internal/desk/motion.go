@@ -2,6 +2,8 @@ package desk
 
 var MotionRates = [...]int{125, 250, 500, 1000}
 
+const DefaultMotionRate = 1000
+
 func MotionRate(preferred int, fast bool) int {
 	if !fast {
 		return 125
@@ -11,7 +13,7 @@ func MotionRate(preferred int, fast bool) int {
 			return preferred
 		}
 	}
-	return 500
+	return DefaultMotionRate
 }
 
 // Motion combines foreground mouse reports between wire updates. Unlike

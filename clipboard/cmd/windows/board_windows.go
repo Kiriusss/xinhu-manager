@@ -10,6 +10,7 @@ import (
 
 func (a *app) stopBoard() {
 	if a.board != nil {
+		user.NewProc("RemoveClipboardFormatListener").Call(a.hwnd)
 		a.board.Stop()
 		a.board = nil
 	}
@@ -20,8 +21,10 @@ func (a *app) startBoard() {
 		return
 	}
 	hwnd, prefs, session := a.hwnd, a.prefs, a.state.Session
+	listening, _, _ := user.NewProc("AddClipboardFormatListener").Call(hwnd)
 	a.board = relay.Start(session, prefs.Text, prefs.Images, prefs.Files, a.commands, relay.Clipboard{
-		Sequence: winclip.Sequence, Busy: winclip.ErrBusy,
+		Notifications: listening != 0,
+		Sequence:      winclip.Sequence, Busy: winclip.ErrBusy,
 		Owns: func() bool { return winclip.Owns(hwnd) },
 		Read: func() (string, []byte, error) { return winclip.ReadEnabled(prefs.Text, prefs.Images, prefs.Files) },
 		Status: func(kind, msg string) {

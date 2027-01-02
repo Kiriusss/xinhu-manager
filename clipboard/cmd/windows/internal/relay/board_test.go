@@ -3,7 +3,9 @@ package relay
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"xinhu/clipboard/link"
 )
@@ -36,6 +38,34 @@ func model(t *testing.T) *fakeBoard {
 		seen: f.seq,
 	}
 	return f
+}
+
+func TestClipboardNotification(t *testing.T) {
+	var seq atomic.Uint32
+	seq.Store(11)
+	out := make(chan link.Command, 2)
+	b := Start("active", true, false, false, out, Clipboard{
+		Notifications: true, Sequence: seq.Load,
+		Read: func() (string, []byte, error) { return "text", []byte("change"), nil },
+	})
+	defer b.Stop()
+	seq.Add(1)
+	for range 32 {
+		b.Notify()
+	}
+	select {
+	case c := <-out:
+		if c.Session != "active" || string(c.Data) != "change" {
+			t.Fatal("invalid notification payload")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("missed event-driven copy")
+	}
+	select {
+	case <-out:
+		t.Fatal("duplicate notification")
+	case <-time.After(15 * time.Millisecond):
+	}
 }
 
 func TestNoHistoryOrEcho(t *testing.T) {

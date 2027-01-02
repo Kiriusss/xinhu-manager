@@ -9,7 +9,8 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '5.2.17'
+VERSION = '5.2.18'
+UPGRADE_CODE = '{1BCD95E6-8B70-40C6-A9A8-AD388C08D3C3}'
 ARCH = {'x64': ('x64', 0x8664), 'arm64': ('Arm64', 0xaa64)}
 RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'
 META = r'Software\XinhuClipboard\Installer'
@@ -152,6 +153,14 @@ def check(condition, detail):
         raise ValueError('MSI check failed: ' + detail)
 
 
+def verify_upgrade(props, upgrades):
+    check(props.get('UpgradeCode') == UPGRADE_CODE, 'upgrade family')
+    check(len(upgrades) == 2 and all(r['UpgradeCode'] == UPGRADE_CODE for r in upgrades), 'upgrade table family')
+    bounds = {(r['ActionProperty'], r['VersionMin'], r['VersionMax'], r['Attributes']) for r in upgrades}
+    check(bounds == {('OLDPRODUCTS', '0.0.0', VERSION, '256'),
+                     ('NEWERPRODUCT', VERSION, '', '258')}, 'upgrade version bounds')
+
+
 def verify(msi, stage, arch):
     template, machine = ARCH[arch]
     def rows(name):
@@ -161,6 +170,7 @@ def verify(msi, stage, arch):
     check(summary['7'] == template + ';2052' and summary['14'] == '500' and summary['15'] == '10', 'target and scope')
     check(props['ProductName'] == '心狐互联' and props['ProductVersion'] == VERSION and 'ALLUSERS' not in props, 'metadata')
     check(props['ProductCode'] == '{' + guid(arch + '-' + VERSION) + '}', 'identity')
+    verify_upgrade(props, table(msi, 'Upgrade'))
     check('936\t_ForceCodepage' in run('msiinfo', 'export', msi, '_ForceCodepage').decode(), 'code page')
     check(all(row['Attributes'] == '260' and row['KeyPath'] != 'Login' for row in rows('Component').values()), '64-bit HKCU components')
     check(rows('Directory')['ProgramsDir']['Directory_Parent'] == 'LocalAppDataFolder', 'per-user install')

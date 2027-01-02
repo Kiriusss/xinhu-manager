@@ -44,7 +44,7 @@ func TestPacedRawMotion(t *testing.T) {
 		fast bool
 		want int
 	}{
-		{0, true, 500}, {125, true, 125}, {250, true, 250}, {500, true, 500}, {1000, true, 1000}, {1000, false, 125},
+		{0, true, 1000}, {125, true, 125}, {250, true, 250}, {500, true, 500}, {1000, true, 1000}, {1000, false, 125},
 	} {
 		a := motionFixture()
 		a.prefs.MotionHz = tc.hz
@@ -75,6 +75,7 @@ func TestPacedRawMotion(t *testing.T) {
 
 func TestBurstAndOrderedMovement(t *testing.T) {
 	a := motionFixture()
+	a.prefs.MotionHz = 500
 	p := &a.hub.pointer
 	now := time.Now()
 	p.lastSent = now

@@ -73,18 +73,27 @@ func Screenshot(ctx context.Context) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	w, h, pixels, err := screenPixels(ctx)
+	frame, err := screenPixels(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return encodeScreen(ctx, w, h, pixels)
+	defer gdi.NewProc("DeleteObject").Call(frame.bitmap)
+	return encodeScreen(ctx, frame.width, frame.height, frame.pixels)
 }
 
-func screenPixels(ctx context.Context) (int, int, []byte, error) {
+// The encoder borrows the DIB's storage until DeleteObject. No second Go
+// bitmap or long-lived pool of screen contents is needed.
+type screenFrame struct {
+	width, height int
+	bitmap        uintptr
+	pixels        []byte
+}
+
+func screenPixels(ctx context.Context) (screenFrame, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if !interactiveDesktop() {
-		return 0, 0, nil, errScreen
+		return screenFrame{}, errScreen
 	}
 	// Thread-scoped per-monitor DPI awareness. Restore before returning to Go.
 	setDPI := user.NewProc("SetThreadDpiAwarenessContext")
@@ -96,46 +105,56 @@ func screenPixels(ctx context.Context) (int, int, []byte, error) {
 	}
 	dc, _, _ := user.NewProc("GetDC").Call(0)
 	if dc == 0 {
-		return 0, 0, nil, errScreen
+		return screenFrame{}, errScreen
 	}
 	defer user.NewProc("ReleaseDC").Call(0, dc)
 	caps := gdi.NewProc("GetDeviceCaps")
 	width, _, _ := caps.Call(dc, 118)  // DESKTOPHORZRES
 	height, _, _ := caps.Call(dc, 117) // DESKTOPVERTRES
-	w, h := int(width), int(height)
+	frame, err := captureFrame(ctx, dc, int(width), int(height))
+	if err == nil && !interactiveDesktop() {
+		gdi.NewProc("DeleteObject").Call(frame.bitmap)
+		return screenFrame{}, errScreen
+	}
+	return frame, err
+}
+
+func captureFrame(ctx context.Context, dc uintptr, w, h int) (screenFrame, error) {
 	if !validDimensions(w, h) {
-		return 0, 0, nil, errTooLarge
+		return screenFrame{}, errTooLarge
+	}
+	if err := ctx.Err(); err != nil {
+		return screenFrame{}, err
 	}
 	mem, _, _ := gdi.NewProc("CreateCompatibleDC").Call(dc)
 	if mem == 0 {
-		return 0, 0, nil, errScreen
+		return screenFrame{}, errScreen
 	}
 	defer gdi.NewProc("DeleteDC").Call(mem)
-	bm, _, _ := gdi.NewProc("CreateCompatibleBitmap").Call(dc, width, height)
+	header := [11]uint32{40, uint32(w), uint32(-int32(h)), 1 | 32<<16}
+	var bits *byte
+	bm, _, _ := gdi.NewProc("CreateDIBSection").Call(dc, uintptr(unsafe.Pointer(&header[0])), 0,
+		uintptr(unsafe.Pointer(&bits)), 0, 0)
 	if bm == 0 {
-		return 0, 0, nil, errScreen
+		return screenFrame{}, errScreen
 	}
-	defer gdi.NewProc("DeleteObject").Call(bm)
 	sel := gdi.NewProc("SelectObject")
 	old, _, _ := sel.Call(mem, bm)
 	if old == 0 || old == ^uintptr(0) {
-		return 0, 0, nil, errScreen
+		gdi.NewProc("DeleteObject").Call(bm)
+		return screenFrame{}, errScreen
 	}
-	// Include layered windows. Restore first because GetDIBits requires a
-	// bitmap that is not selected into a device context.
-	ok, _, _ := gdi.NewProc("BitBlt").Call(mem, 0, 0, width, height, dc, 0, 0, 0x40cc0020)
+	// Flush the thread's batched GDI writes before accessing the DIB directly.
+	ok, _, _ := gdi.NewProc("BitBlt").Call(mem, 0, 0, uintptr(w), uintptr(h), dc, 0, 0, 0x40cc0020)
+	flushed, _, _ := gdi.NewProc("GdiFlush").Call()
 	restored, _, _ := sel.Call(mem, old)
-	if ok == 0 || restored == 0 || !interactiveDesktop() {
-		return 0, 0, nil, errScreen
+	if ok == 0 || flushed == 0 || restored == 0 || bits == nil {
+		gdi.NewProc("DeleteObject").Call(bm)
+		return screenFrame{}, errScreen
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, 0, nil, err
+		gdi.NewProc("DeleteObject").Call(bm)
+		return screenFrame{}, err
 	}
-	header := [11]uint32{40, uint32(width), uint32(-int32(h)), 1 | 32<<16}
-	pix := make([]byte, 4*w*h)
-	n, _, _ := gdi.NewProc("GetDIBits").Call(mem, bm, 0, height, uintptr(unsafe.Pointer(&pix[0])), uintptr(unsafe.Pointer(&header[0])), 0)
-	if n != height {
-		return 0, 0, nil, errScreen
-	}
-	return w, h, pix, nil
+	return screenFrame{w, h, bm, unsafe.Slice(bits, 4*w*h)}, nil
 }

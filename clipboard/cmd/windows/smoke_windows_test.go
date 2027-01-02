@@ -84,8 +84,13 @@ func TestNativeHubUI(t *testing.T) {
 	}
 	a.state.FastMotion = true
 	a.renderHub(false)
-	if input(h.rateButton) != "上限 500 Hz" {
+	if input(h.rateButton) != "上限 1000 Hz" {
 		t.Fatal("current peer default")
+	}
+	a.prefs.MotionHz = 500
+	a.renderHub(false)
+	if input(h.rateButton) != "上限 500 Hz" {
+		t.Fatal("explicit rate was not preserved")
 	}
 	if a.canControl() || checked(h.enable) || h.caps.Any() {
 		t.Fatal("implicit permission")

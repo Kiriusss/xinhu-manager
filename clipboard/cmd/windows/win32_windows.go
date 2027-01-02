@@ -328,6 +328,10 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		a.interrupt(a.desktopLocked || a.detached, a.suspended)
 	case wmDropFiles:
 		a.drop(w)
+	case 0x31d: // WM_CLIPBOARDUPDATE
+		if a.board != nil {
+			a.board.Notify()
+		}
 	case wmMedia:
 		a.finishMedia()
 	case wmMotionDue:
@@ -336,12 +340,15 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		a.dispatchSides(time.Now())
 	case wmLocalMedia:
 		a.dispatchMediaKey()
+	case wmIndicatorReady:
+		a.finishIndicator()
 	case wmHotKey:
 		if a.hub.switchKey(w) {
 			a.toggleControl()
 		}
 	case 0x7e: // WM_DISPLAYCHANGE
 		if a.hwnd != 0 {
+			a.clearIndicator()
 			a.resetDisplays()
 		}
 	case 0x218: // WM_POWERBROADCAST
@@ -357,6 +364,9 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		defProc.Call(hwnd, m, w, l)
 		return 0
 	case wmTimer:
+		if w == indicatorTimer {
+			a.animateIndicator(time.Now())
+		}
 		if w == localMediaTimer && a.local.keyHook != 0 {
 			now := time.Now()
 			a.scheduleMediaKey(now, a.local.key.Due(now))
@@ -423,7 +433,7 @@ func (a *app) loop() {
 			continue
 		}
 		if m.message == 0x100 && m.wp == 13 {
-			focus, _, _ := user.NewProc("GetFocus").Call()
+			focus, _, _ := padFocus.Call()
 			if focus == a.address {
 				a.action(idPair)
 				continue

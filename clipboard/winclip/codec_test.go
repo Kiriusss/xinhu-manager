@@ -9,6 +9,16 @@ import (
 	"testing"
 )
 
+func windowsDIB(im image.Image) []byte {
+	size := dibSize(im)
+	if size == 0 {
+		return nil
+	}
+	buf := make([]byte, size)
+	writeDIB(im, func(offset int, block []byte) { copy(buf[offset:], block) })
+	return buf
+}
+
 func TestUnicodeText(t *testing.T) {
 	for _, s := range []string{"狐🦊・日本語\nвторая строка\n", "plain", "\r", string(bytes.Repeat([]byte{'\n'}, maxText))} {
 		b, err := windowsText([]byte(s))
@@ -35,6 +45,19 @@ func TestUnicodeText(t *testing.T) {
 	for _, bad := range [][]byte{{'x', 0}, {'x', 0, 0}, {1, 0xd8, 0, 0}, {1, 0xdc, 1, 0xd8, 0, 0}, append(long, 0, 0), make([]byte, maxUTF16+1)} {
 		if wireText(bad) != nil {
 			t.Fatal("accepted invalid UTF16")
+		}
+	}
+}
+
+func BenchmarkClipboardMixedText(b *testing.B) {
+	line := []byte("Hello 心狐🦊\n")
+	src := bytes.Repeat(line, maxText/len(line))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		w, err := windowsText(src)
+		if err != nil || !bytes.Equal(wireText(w), src) {
+			b.Fatal("text round trip")
 		}
 	}
 }

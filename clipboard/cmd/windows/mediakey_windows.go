@@ -32,6 +32,7 @@ type localMedia struct {
 	at                                             time.Time
 	steps                                          int
 	route                                          *mediaRoute
+	indicator                                      mediaIndicator
 }
 
 type mediaRoute struct {
@@ -90,6 +91,7 @@ func (a *app) startMediaKey() string {
 func (a *app) cancelMediaKey() {
 	m := &a.local
 	m.cancelRoute()
+	a.clearIndicator()
 	if m.wheelHook != 0 {
 		dropMediaHook.Call(m.wheelHook)
 		m.wheelHook = 0
@@ -116,7 +118,7 @@ func (a *app) stopMediaKey() {
 func (a *app) toggleMediaKey() {
 	p := a.prefs
 	if a.local.keyHook == 0 {
-		if dialog(a.hwnd, "启用本机媒体侧键？\r\n\r\n请将鼠标下侧键绑定为 Scroll Lock。键盘上的同名按键也会被占用。\r\n\r\n单击播放或暂停，双击下一首，三击上一首。优先控制已开启 SMTC 的网易云音乐，否则跟随 Windows 当前播放器。\r\n\r\n按住并滚动调节系统音量。识别到游戏时只调音量。", 0x124) != 6 {
+		if dialog(a.hwnd, "启用本机媒体侧键？\r\n\r\n请将鼠标下侧键绑定为 Scroll Lock。键盘上的同名按键也会被占用。\r\n\r\n单击播放或暂停，双击下一首，三击上一首。优先控制已开启 SMTC 的网易云音乐，否则跟随 Windows 当前播放器。\r\n\r\n点按时短暂显示歌名、歌手和封面。按住并滚动调节系统音量。识别到游戏时只调音量。", 0x124) != 6 {
 			return
 		}
 		if why := a.startMediaKey(); why != "" {
@@ -231,20 +233,20 @@ func (a *app) startMediaRoute(cmd, window uintptr, at time.Time) {
 	}()
 }
 
-func (m *localMedia) systemFallback(now time.Time) (cmd, window uintptr) {
+func (m *localMedia) completedRoute(now time.Time) (cmd, window uintptr, cloud bool) {
 	r := m.route
 	if r == nil {
-		return 0, 0
+		return 0, 0, false
 	}
 	select {
 	case matched := <-r.done:
 		m.cancelRoute()
-		if !matched && now.Sub(r.at) < time.Second {
-			return r.cmd, r.window
+		if now.Sub(r.at) < time.Second {
+			return r.cmd, r.window, matched
 		}
 	default:
 	}
-	return 0, 0
+	return 0, 0, false
 }
 
 // WM_LOCALMEDIA is only a wakeup. Command ids never come from the message
@@ -255,10 +257,14 @@ func (a *app) dispatchMediaKey() {
 	m.pending, m.steps = desk.MediaTap{}, 0
 	if !a.mediaKeyReady() {
 		m.cancelRoute()
+		a.clearIndicator()
 		return
 	}
-	if cmd, window := m.systemFallback(time.Now()); cmd != 0 && mediaDesktop(window) && a.mediaKeyReady() {
-		defProc.Call(a.hwnd, 0x319, a.hwnd, cmd<<16)
+	if cmd, window, cloud := m.completedRoute(time.Now()); cmd != 0 && mediaDesktop(window) && a.mediaKeyReady() {
+		if !cloud {
+			defProc.Call(a.hwnd, 0x319, a.hwnd, cmd<<16)
+		}
+		a.requestIndicator(window, cmd, cloud)
 	}
 	if steps != 0 {
 		cmd := uintptr(10) // APPCOMMAND_VOLUME_UP
@@ -268,8 +274,11 @@ func (a *app) dispatchMediaKey() {
 		for range steps {
 			defProc.Call(a.hwnd, 0x319, a.hwnd, cmd<<16)
 		}
+		window, _, _ := foreground.Call()
+		a.requestIndicator(window, cmd, false)
 	}
 	if cmd := mediaTapCommand(tap.Count); cmd != 0 && time.Since(at) < time.Second && mediaDesktop(tap.Window) && a.mediaKeyReady() {
+		m.indicator.cancelRead()
 		a.startMediaRoute(cmd, tap.Window, at)
 	}
 }

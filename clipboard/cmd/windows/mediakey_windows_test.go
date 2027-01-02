@@ -114,28 +114,28 @@ func TestLocalMediaInterrupt(t *testing.T) {
 	}
 }
 
-func TestLocalMediaSystemFallback(t *testing.T) {
+func TestLocalMediaRouteResult(t *testing.T) {
 	now := time.Now()
 	for _, tt := range []struct {
 		matched bool
 		wait    time.Duration
 		want    uintptr
 	}{
-		{true, 20 * time.Millisecond, 0},
+		{true, 20 * time.Millisecond, 14},
 		{false, 20 * time.Millisecond, 14},
 		{false, time.Second, 0},
 	} {
 		r := &mediaRoute{cmd: 14, window: 42, at: now, cancel: func() {}, done: make(chan bool, 1)}
 		m := localMedia{route: r}
-		if cmd, _ := m.systemFallback(now); cmd != 0 || m.route != r {
+		if cmd, _, _ := m.completedRoute(now); cmd != 0 || m.route != r {
 			t.Fatal("did not wait for the session lookup")
 		}
 		r.done <- tt.matched
-		cmd, window := m.systemFallback(now.Add(tt.wait))
-		if cmd != tt.want || (cmd != 0 && window != r.window) || m.route != nil {
+		cmd, window, cloud := m.completedRoute(now.Add(tt.wait))
+		if cmd != tt.want || (cmd != 0 && (window != r.window || cloud != tt.matched)) || m.route != nil {
 			t.Fatalf("unexpected fallback for %+v: %d, %d", tt, cmd, window)
 		}
-		if cmd, _ := m.systemFallback(now); cmd != 0 {
+		if cmd, _, _ := m.completedRoute(now); cmd != 0 {
 			t.Fatal("gesture was replayed")
 		}
 	}

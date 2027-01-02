@@ -16,7 +16,7 @@ func (a *app) chooseMotionRate() {
 	labels := make([]string, len(desk.MotionRates))
 	for i, hz := range desk.MotionRates {
 		label := fmt.Sprintf("指针发送上限　%d Hz", hz)
-		if hz == 500 {
+		if hz == desk.DefaultMotionRate {
 			label += "　默认"
 		}
 		if hz == desk.MotionRate(a.prefs.MotionHz, true) {

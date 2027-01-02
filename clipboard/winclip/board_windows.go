@@ -3,6 +3,7 @@ package winclip
 import (
 	"context"
 	"errors"
+	"image"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -281,10 +282,24 @@ func ReadEnabled(text, images, files bool) (kind string, data []byte, err error)
 }
 
 func allocate(b []byte) uintptr {
-	if len(b) == 0 {
+	return allocateBlock(len(b), func(p uintptr) {
+		moveMemory.Call(p, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	})
+}
+
+func allocateDIB(im image.Image) uintptr {
+	return allocateBlock(dibSize(im), func(p uintptr) {
+		writeDIB(im, func(offset int, block []byte) {
+			moveMemory.Call(p+uintptr(offset), uintptr(unsafe.Pointer(&block[0])), uintptr(len(block)))
+		})
+	})
+}
+
+func allocateBlock(size int, fill func(uintptr)) uintptr {
+	if size <= 0 {
 		return 0
 	}
-	h, _, _ := globalAlloc.Call(0x42, uintptr(len(b))) // GMEM_MOVEABLE | GMEM_ZEROINIT
+	h, _, _ := globalAlloc.Call(0x42, uintptr(size)) // GMEM_MOVEABLE | GMEM_ZEROINIT
 	if h == 0 {
 		return 0
 	}
@@ -293,7 +308,7 @@ func allocate(b []byte) uintptr {
 		globalFree.Call(h)
 		return 0
 	}
-	moveMemory.Call(p, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
+	fill(p)
 	globalUnlock.Call(h)
 	return h
 }
@@ -326,6 +341,7 @@ func WriteIfActive(ctx context.Context, hwnd uintptr, kind string, data []byte, 
 		return err
 	}
 	items := []entry{{format: remote, data: []byte{1}}, {format: exclude, data: []byte{1, 0, 0, 0}}}
+	var dib image.Image
 	switch kind {
 	case "files":
 		b, err := windowsDrop(data, localFile)
@@ -345,11 +361,11 @@ func WriteIfActive(ctx context.Context, hwnd uintptr, kind string, data []byte, 
 		if h, _, _ := openWindow.Call(); h != 0 {
 			return ErrBusy
 		}
-		dib := windowsDIB(decodePNG(data))
-		if len(dib) == 0 {
+		dib = decodePNG(data)
+		if dib == nil {
 			return errInvalid
 		}
-		items = append(items, entry{format: pngFormat, data: data}, entry{format: cfDIB, data: dib})
+		items = append(items, entry{format: pngFormat, data: data}, entry{format: cfDIB})
 	default:
 		return errInvalid
 	}
@@ -371,7 +387,11 @@ func WriteIfActive(ctx context.Context, hwnd uintptr, kind string, data []byte, 
 		if v.format == 0 {
 			return errWrite
 		}
-		items[i].handle = allocate(v.data)
+		if v.format == cfDIB {
+			items[i].handle = allocateDIB(dib)
+		} else {
+			items[i].handle = allocate(v.data)
+		}
 		if items[i].handle == 0 {
 			return errWrite
 		}

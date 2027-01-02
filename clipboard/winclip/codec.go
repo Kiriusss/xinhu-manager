@@ -9,7 +9,6 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
-	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -30,30 +29,44 @@ var (
 )
 
 func windowsText(data []byte) ([]byte, error) {
-	if len(data) == 0 || len(data) > maxText || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+	if len(data) == 0 || len(data) > maxText {
 		return nil, errInvalid
 	}
-	s := strings.ReplaceAll(string(data), "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\n", "\r\n")
-	units := utf16.Encode([]rune(s))
-	buf := make([]byte, (len(units)+1)*2)
-	for i, u := range units {
-		le.PutUint16(buf[i*2:], u)
+	// Each source byte needs at most one UTF-16 unit, plus one CR per
+	// bare LF. Normalize and encode directly into the little-endian buffer.
+	buf := make([]byte, 0, 2*(len(data)+bytes.Count(data, []byte{'\n'})+1))
+	cr := false
+	for len(data) != 0 {
+		r, n := utf8.DecodeRune(data)
+		if r == 0 || (r == utf8.RuneError && n == 1) {
+			return nil, errInvalid
+		}
+		if r == '\n' && !cr {
+			buf = append(buf, '\r', 0)
+		}
+		cr = r == '\r'
+		if r > 0xffff {
+			hi, lo := utf16.EncodeRune(r)
+			buf = le.AppendUint16(buf, uint16(hi))
+			r = lo
+		}
+		buf = le.AppendUint16(buf, uint16(r))
+		data = data[n:]
 	}
-	return buf, nil
+	return append(buf, 0, 0), nil
 }
 
 func wireText(buf []byte) []byte {
 	if len(buf) > maxUTF16 {
 		return nil
 	}
-	var s strings.Builder
+	out := make([]byte, 0, min(maxText, len(buf)))
 	for len(buf) >= 2 {
 		r := rune(le.Uint16(buf))
 		buf = buf[2:]
 		switch {
 		case r == 0:
-			return []byte(s.String())
+			return out
 		case r == '\r' && len(buf) >= 2 && le.Uint16(buf) == '\n':
 			r = '\n'
 			buf = buf[2:]
@@ -67,8 +80,8 @@ func wireText(buf []byte) []byte {
 			}
 			buf = buf[2:]
 		}
-		s.WriteRune(r)
-		if s.Len() > maxText {
+		out = utf8.AppendRune(out, r)
+		if len(out) > maxText {
 			return nil
 		}
 	}
@@ -201,14 +214,18 @@ func decodeDIB(data []byte) image.Image {
 
 // Keep original transparency in the registered PNG. Supply a 24-bit DIB
 // on white as a fallback for Windows programs without PNG support.
-func windowsDIB(im image.Image) []byte {
-	if im == nil {
-		return nil
+func dibSize(im image.Image) int {
+	if im == nil || !validSize(im.Bounds().Dx(), im.Bounds().Dy()) {
+		return 0
 	}
+	stride := (3*im.Bounds().Dx() + 3) &^ 3
+	return 40 + stride*im.Bounds().Dy()
+}
+
+// Emit a packed DIB straight into a preallocated destination in bounded
+// strips. Padding stays zero even when the same strip is used many times.
+func writeDIB(im image.Image, put func(offset int, block []byte)) {
 	w, h := im.Bounds().Dx(), im.Bounds().Dy()
-	if !validSize(w, h) {
-		return nil
-	}
 	// Direct RGB data is already premultiplied. Convert all other PNG
 	// layouts one row at a time instead of allocating another full bitmap.
 	rgba, ok := im.(*image.RGBA)
@@ -216,25 +233,32 @@ func windowsDIB(im image.Image) []byte {
 		rgba = image.NewRGBA(image.Rect(0, 0, w, 1))
 	}
 	stride := (w*3 + 3) &^ 3
-	buf := make([]byte, 40+stride*h)
+	buf := make([]byte, 40)
 	le.PutUint32(buf, 40)
 	le.PutUint32(buf[4:], uint32(w))
 	le.PutUint32(buf[8:], uint32(h))
 	le.PutUint16(buf[12:], 1)
 	le.PutUint16(buf[14:], 24)
 	le.PutUint32(buf[20:], uint32(stride*h))
-	for y := 0; y < h; y++ {
+	put(0, buf)
+	rows := min(h, max(1, (128<<10)/stride))
+	strip := make([]byte, rows*stride)
+	for dest := 0; dest < h; dest++ {
+		y := h - 1 - dest
 		row := y
 		if !ok {
 			draw.Draw(rgba, rgba.Bounds(), im, im.Bounds().Min.Add(image.Pt(0, y)), draw.Src)
 			row = 0
 		}
 		pix := rgba.Pix[row*rgba.Stride:][:4*w]
-		bgr := buf[40+(h-1-y)*stride:][:stride]
+		slot := dest % rows
+		bgr := strip[slot*stride:][:stride]
 		for i, j := 0, 0; i < w*4; i, j = i+4, j+3 {
 			white := 255 - pix[i+3]
 			bgr[j], bgr[j+1], bgr[j+2] = pix[i+2]+white, pix[i+1]+white, pix[i]+white
 		}
+		if slot == rows-1 || dest == h-1 {
+			put(40+(dest-slot)*stride, strip[:(slot+1)*stride])
+		}
 	}
-	return buf
 }

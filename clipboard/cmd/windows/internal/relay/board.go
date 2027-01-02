@@ -20,6 +20,7 @@ type Board struct {
 	// compares the saved value with both its own baseline and the OS.
 	fileSequence uint32
 	incoming     chan delivery
+	changed      chan struct{}
 	commands     chan<- link.Command
 
 	sequence func() uint32
@@ -38,12 +39,13 @@ type Board struct {
 
 // Clipboard adapters allow isolated tests without accessing a user's clipboard.
 type Clipboard struct {
-	Sequence func() uint32
-	Owns     func() bool
-	Read     func() (string, []byte, error)
-	Write    func(context.Context, string, []byte, uint32) error
-	Busy     error
-	Status   func(kind, message string)
+	Notifications bool
+	Sequence      func() uint32
+	Owns          func() bool
+	Read          func() (string, []byte, error)
+	Write         func(context.Context, string, []byte, uint32) error
+	Busy          error
+	Status        func(kind, message string)
 }
 
 func Start(session string, text, images, files bool, commands chan<- link.Command, adapter Clipboard) *Board {
@@ -51,11 +53,23 @@ func Start(session string, text, images, files bool, commands chan<- link.Comman
 	b := &Board{ctx: ctx, cancel: cancel, session: session, text: text, images: images, files: files, status: adapter.Status, owns: adapter.Owns, commands: commands,
 		incoming: make(chan delivery, 1), sequence: adapter.Sequence, read: adapter.Read, write: adapter.Write, busy: adapter.Busy, seen: adapter.Sequence()}
 	b.paste.set(b.seen, Ready)
+	if adapter.Notifications {
+		b.changed = make(chan struct{}, 1)
+	}
 	go b.run()
 	return b
 }
 
 func (b *Board) Stop() { b.cancel() }
+
+// Win32 may send several notifications for a single copy. Only wake the
+// session worker; never open or convert the clipboard on the input thread.
+func (b *Board) Notify() {
+	select {
+	case b.changed <- struct{}{}:
+	default:
+	}
+}
 
 type delivery struct {
 	e   link.Event
@@ -245,16 +259,29 @@ func (b *Board) apply(d delivery) {
 }
 
 func (b *Board) run() {
-	tick := time.NewTicker(250 * time.Millisecond)
+	interval := 250 * time.Millisecond
+	if b.changed != nil {
+		interval = 2 * time.Second // fallback for missed or deferred messages
+	}
+	tick := time.NewTimer(interval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-b.ctx.Done():
 			return
+		case <-b.changed:
+			// The channel coalesces notifications while a conversion runs.
+			b.poll()
 		case <-tick.C:
 			b.poll()
 		case d := <-b.incoming:
 			b.apply(d)
+			continue
 		}
+		delay := interval
+		if b.changed != nil && b.readFailures != 0 {
+			delay = min(250*time.Millisecond, time.Duration(b.readFailures)*40*time.Millisecond)
+		}
+		tick.Reset(delay)
 	}
 }
