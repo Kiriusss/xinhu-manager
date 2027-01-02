@@ -118,7 +118,7 @@ func (a *app) stopMediaKey() {
 func (a *app) toggleMediaKey() {
 	p := a.prefs
 	if a.local.keyHook == 0 {
-		if dialog(a.hwnd, "启用本机媒体侧键？\r\n\r\n请将鼠标下侧键绑定为 Scroll Lock。键盘上的同名按键也会被占用。\r\n\r\n单击播放或暂停，双击下一首，三击上一首。优先控制已开启 SMTC 的网易云音乐，否则跟随 Windows 当前播放器。\r\n\r\n点按时短暂显示歌名、歌手和封面。按住并滚动调节系统音量。识别到游戏时只调音量。", 0x124) != 6 {
+		if dialog(a.hwnd, "启用本机媒体侧键？\r\n\r\n请将鼠标下侧键绑定为 Scroll Lock。键盘上的同名按键也会被占用。\r\n\r\n单击播放或暂停，双击下一首，三击上一首。优先控制已开启 SMTC 的网易云音乐，否则跟随 Windows 当前播放器。\r\n\r\n点按会显示音乐卡片。悬停可查看进度，点击按钮可控制播放。按住侧键并滚动调节系统音量。识别到游戏时只调音量。", 0x124) != 6 {
 			return
 		}
 		if why := a.startMediaKey(); why != "" {
@@ -204,14 +204,21 @@ func (a *app) scheduleMediaKey(now time.Time, ready desk.MediaTap) {
 	}
 }
 
+// Windows APPCOMMAND values shared by the mouse gestures and card.
+const (
+	nextTrack = 11
+	prevTrack = 12
+	playPause = 14
+)
+
 func mediaTapCommand(n int) uintptr {
 	switch n {
 	case 1:
-		return 14 // APPCOMMAND_MEDIA_PLAY_PAUSE
+		return playPause
 	case 2:
-		return 11 // APPCOMMAND_MEDIA_NEXTTRACK
+		return nextTrack
 	case 3:
-		return 12 // APPCOMMAND_MEDIA_PREVIOUSTRACK
+		return prevTrack
 	}
 	return 0
 }
@@ -274,8 +281,6 @@ func (a *app) dispatchMediaKey() {
 		for range steps {
 			defProc.Call(a.hwnd, 0x319, a.hwnd, cmd<<16)
 		}
-		window, _, _ := foreground.Call()
-		a.requestIndicator(window, cmd, false)
 	}
 	if cmd := mediaTapCommand(tap.Count); cmd != 0 && time.Since(at) < time.Second && mediaDesktop(tap.Window) && a.mediaKeyReady() {
 		m.indicator.cancelRead()

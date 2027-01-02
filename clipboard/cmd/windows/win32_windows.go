@@ -365,7 +365,7 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		return 0
 	case wmTimer:
 		if w == indicatorTimer {
-			a.animateIndicator(time.Now())
+			a.tickIndicator(time.Now())
 		}
 		if w == localMediaTimer && a.local.keyHook != 0 {
 			now := time.Now()

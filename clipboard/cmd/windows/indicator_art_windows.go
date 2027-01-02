@@ -1,31 +1,36 @@
 package main
 
 import (
-	"fmt"
 	"image"
 	"math"
+	"time"
 	"unsafe"
 
 	"xinhu/clipboard/winmedia"
 )
 
 type indicatorData struct {
-	track         winmedia.Track
-	cloud         bool
-	cmd           uintptr
-	volume, muted bool
-	level         int
+	track winmedia.Track
+	cloud bool
+	cmd   uintptr
 }
 
-const cardMargin = 18
+const (
+	cardMargin = 18
+	cardWidth  = 384
+	cardHeight = 180
+	cardRadius = 24
+)
 
-// A top-down premultiplied BGRA surface. Draw once per change; the only
-// work during the short entrance/exit animation is a layered window update.
+// Keep a clean copy of the bottom strip so moving the mouse or advancing
+// the playhead never requires decoding or painting the cover again.
 type cardSurface struct {
 	dc, bitmap, previous uintptr
 	width, height        int
 	scale                float64
 	pixels               []uint32
+	strip                []uint32
+	transport            transportState
 }
 
 func (c *cardSurface) close() {
@@ -65,21 +70,16 @@ func newSurface(width, height int, scale float64) *cardSurface {
 }
 
 func renderCard(dpi int, d indicatorData) *cardSurface {
-	w, h := 384, 112
-	if d.volume {
-		w, h = 302, 60
-	}
+	const w, h = cardWidth, cardHeight
 	s := float64(max(72, min(dpi, 384))) / 96
 	c := newSurface(int(math.Round(float64(w+2*cardMargin)*s)), int(math.Round(float64(h+2*cardMargin)*s)), s)
 	if c == nil {
 		return nil
 	}
-	c.drawBackdrop(float64(w), float64(h), d.volume)
-	if d.volume {
-		c.volumeArt(d)
-	} else {
-		c.songArt(d)
-	}
+	c.drawBackdrop(w, h)
+	c.songArt(d)
+	c.strip = append([]uint32(nil), c.pixels[c.coord(101)*c.width:c.coord(170)*c.width]...)
+	c.updateTransport(d.track, time.Now(), 0, 0)
 	return c
 }
 
@@ -100,11 +100,8 @@ func roundDistance(x, y, w, h, r float64) float64 {
 	return math.Sqrt(max(0.0, dx)*max(0.0, dx)+max(0.0, dy)*max(0.0, dy)) + min(0.0, max(dx, dy)) - r
 }
 
-func (c *cardSurface) drawBackdrop(w, h float64, compact bool) {
-	r := 24.0
-	if compact {
-		r = 26
-	}
+func (c *cardSurface) drawBackdrop(w, h float64) {
+	r := float64(cardRadius)
 	for py := 0; py < c.height; py++ {
 		y := (float64(py)+0.5)/c.scale - cardMargin
 		for px := 0; px < c.width; px++ {
@@ -253,13 +250,8 @@ func (c *cardSurface) songArt(d indicatorData) {
 	} else if t.Paused {
 		status = "已暂停"
 	}
-	if d.cmd == 11 {
-		status = "下一首"
-	} else if d.cmd == 12 {
-		status = "上一首"
-	}
 	if t.Title == "" {
-		t.Title = map[uintptr]string{11: "下一首", 12: "上一首", 14: "播放 / 暂停"}[d.cmd]
+		t.Title = map[uintptr]string{nextTrack: "下一首", prevTrack: "上一首", playPause: "播放 / 暂停"}[d.cmd]
 		t.Artist = "未获取到曲目信息"
 	}
 	c.shape(299, 14, 69, 23, 11.5, 0x413747)
@@ -275,43 +267,4 @@ func (c *cardSurface) songArt(d indicatorData) {
 	c.label(status, 300, 13, 67, 24, 12, 500, 0xffd0c5, 1)
 	c.label(t.Title, 125, 37, 241, 32, 21, 650, 0xfdfbff, 0)
 	c.label(t.Artist, 126, 70, 239, 24, 14, 400, 0xc9c4d4, 0)
-}
-
-func (c *cardSurface) volumeArt(d indicatorData) {
-	col := uint32(0xffc4aa)
-	c.shape(15, 12, 36, 36, 18, 0x473447)
-	c.shape(23, 26.5, 5, 7, 1, col)
-	for y := c.coord(21); y < c.coord(40); y++ {
-		for x := c.coord(26); x < c.coord(33); x++ {
-			u := (float64(x)+.5)/c.scale - cardMargin
-			v := math.Abs((float64(y)+.5)/c.scale - cardMargin - 30)
-			a := .5 + c.scale*min(31.5-u, (3.5+.85*(u-26)-v)/1.31)
-			i := y*c.width + x
-			c.pixels[i] = tint(c.pixels[i], col, a)
-		}
-	}
-	if d.muted || d.level == 0 {
-		for i := 0; i <= 6; i++ {
-			for _, dy := range []int{i - 3, 3 - i} {
-				c.shape(float64(35+i), float64(29+dy), 1.5, 1.5, .75, col)
-			}
-		}
-	} else {
-		for _, r := range []float64{6, 10} {
-			for i := -14; i <= 14; i++ {
-				a := float64(i) * .052
-				c.shape(31+r*math.Cos(a), 29+r*math.Sin(a), 1.65, 1.65, .825, col)
-			}
-		}
-	}
-	c.shape(63, 27, 166, 6, 3, 0x524d62)
-	if d.level > 0 && !d.muted {
-		width := max(6.0, 1.66*float64(d.level))
-		c.shape(63, 27, width, 6, 3, col)
-	}
-	label := fmt.Sprintf("%d%%", d.level)
-	if d.muted {
-		label = "静音"
-	}
-	c.label(label, 233, 13, 52, 34, 16, 600, 0xfdfbff, 2)
 }

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"testing"
+	"time"
 )
 
 func TestMediaArtworkBounds(t *testing.T) {
@@ -25,5 +26,24 @@ func TestMediaArtworkBounds(t *testing.T) {
 	cancel()
 	if NowPlaying(ctx, true) != (Track{}) {
 		t.Fatal("cancelled metadata read")
+	}
+}
+
+func TestTimelineElapsed(t *testing.T) {
+	now := time.Now()
+	for _, test := range []struct {
+		rate        float64
+		since, want time.Duration
+	}{
+		{0, 3 * time.Second, 10 * time.Second}, {1, 3 * time.Second, 13 * time.Second}, {1.5, 2 * time.Second, 13 * time.Second},
+		{1, 2 * time.Hour, 30 * time.Second}, {1, -time.Second, 10 * time.Second},
+	} {
+		p := Timeline{Position: 10 * time.Second, Duration: 30 * time.Second, Updated: now.Add(-test.since), Rate: test.rate}
+		if got := p.Elapsed(now); got != test.want {
+			t.Fatalf("elapsed=%v want %v", got, test.want)
+		}
+	}
+	if got := (Timeline{Rate: 1, Updated: now.Add(-time.Minute)}).Elapsed(now); got != 0 {
+		t.Fatal("invented missing progress")
 	}
 }
