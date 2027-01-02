@@ -29,7 +29,7 @@ type managerButton struct {
 }
 
 var managerButtons = [...]managerButton{
-	{idOpen, 24, 76, 324, 54},
+	{managerLink, 24, 76, 324, 54},
 	{idControl, 28, 138, 100, 36},
 	{idPause, 136, 138, 100, 36},
 	{idInbox, 244, 138, 100, 36},
@@ -60,6 +60,7 @@ type managerView struct {
 	model                                                modelStatus
 	modelAction, modelError, notice                      string
 	target                                               string
+	link                                                 linkMenuView
 }
 
 func (a *app) managerView() managerView {
@@ -67,6 +68,9 @@ func (a *app) managerView() managerView {
 	summary := "已连接 Mac · " + a.connectionRoute()
 	if a.state.Status != "connected" || a.locked || a.suspended || a.prefs.Paused || a.forgetting {
 		summary = a.summary()
+	}
+	if a.manager.link.active {
+		return managerView{status: summary, connected: a.connected(), link: a.linkMenuView()}
 	}
 	return managerView{
 		status: summary, connected: a.connected(), canSwitch: a.canControl(),
@@ -79,10 +83,13 @@ func (a *app) managerView() managerView {
 }
 
 func (v managerView) enabled(id uintptr) bool {
+	if v.link.active {
+		return v.link.enabled(id)
+	}
 	if id >= managerChoice && id < managerChoice+uintptr(len(managerBackends)) {
 		return v.target != ""
 	}
-	if v.target != "" && id != managerModel && id != managerPick && id != managerClose {
+	if v.target != "" && id != managerModel && id != managerPick && id != managerClose && id != managerLink {
 		return false
 	}
 	switch id {
@@ -105,15 +112,22 @@ func (v managerView) enabled(id uintptr) bool {
 			return false
 		}
 		return v.modelAction == "" && v.modelError == "" && !v.model.Conflict && v.model.Ready != v.model.Stopped
-	case idOpen, idInbox, idLocalMedia, managerClose:
+	case managerLink, idInbox, idLocalMedia, managerClose:
 		return true
 	}
 	return false
 }
 
+func (v managerView) buttons() []managerButton {
+	if v.link.active {
+		return v.link.buttons()
+	}
+	return managerButtons[:]
+}
+
 func (v managerView) hit(c *cardSurface, x, y int) uintptr {
 	px, py := (float64(x)+.5)/c.scale-cardMargin, (float64(y)+.5)/c.scale-cardMargin
-	for _, b := range managerButtons {
+	for _, b := range v.buttons() {
 		if px >= float64(b.x) && px < float64(b.x+b.w) && py >= float64(b.y) && py < float64(b.y+b.h) && v.enabled(b.id) {
 			return b.id
 		}
@@ -122,12 +136,13 @@ func (v managerView) hit(c *cardSurface, x, y int) uintptr {
 }
 
 func (v managerView) step(id uintptr, back bool) uintptr {
-	const n = len(managerButtons)
+	buttons := v.buttons()
+	n := len(buttons)
 	at, delta := -1, 1
 	if back {
 		at, delta = 0, -1
 	}
-	for i, b := range managerButtons {
+	for i, b := range buttons {
 		if b.id == id {
 			at = i
 			break
@@ -135,7 +150,7 @@ func (v managerView) step(id uintptr, back bool) uintptr {
 	}
 	for range n {
 		at = (at + delta + n) % n
-		if b := managerButtons[at]; v.enabled(b.id) {
+		if b := buttons[at]; v.enabled(b.id) {
 			return b.id
 		}
 	}
@@ -218,6 +233,12 @@ func (c *cardSurface) managerCompanion(y int, status companionStatus, loaded, im
 
 func (c *cardSurface) drawManager(v managerView, icon uintptr) {
 	c.drawBackdrop(managerW, managerH)
+	c.managerLine(331, 31, 341, 41, 1.7, 0xd2c9db)
+	c.managerLine(331, 41, 341, 31, 1.7, 0xd2c9db)
+	if v.link.active {
+		c.drawLinkMenu(v)
+		return
+	}
 	if icon != 0 {
 		sz := uintptr(c.coord(40) - c.coord(0))
 		user.NewProc("DrawIconEx").Call(c.dc, uintptr(c.coord(18)), uintptr(c.coord(16)), icon, sz, sz, 0, 0, 3)
@@ -231,8 +252,6 @@ func (c *cardSurface) drawManager(v managerView, icon uintptr) {
 		}
 	}
 	c.label("心狐管理", 67, 14, 200, 44, 21, 650, 0xfff8f5, 0)
-	c.managerLine(331, 31, 341, 41, 1.7, 0xd2c9db)
-	c.managerLine(331, 41, 341, 31, 1.7, 0xd2c9db)
 
 	c.shape(16, 68, 340, 162, 17, 0x393443)
 	c.shape(30, 84, 38, 38, 12, 0x5d4044)
@@ -248,7 +267,7 @@ func (c *cardSurface) drawManager(v managerView, icon uintptr) {
 	}
 	c.shape(82, 112, 6, 6, 3, dot)
 	c.label(v.status, 95, 103, 182, 24, 12, 400, 0xd3c6d2, 0)
-	c.label("设置", 278, 86, 43, 34, 13, 500, 0xffc4af, 2)
+	c.label("更多", 278, 86, 43, 34, 13, 500, 0xffc4af, 2)
 	c.managerArrow(103, 0xffc4af)
 	for _, b := range managerButtons[1:4] {
 		s, bg, ink := "收件区", uint32(0x4e475a), uint32(0xf6effb)
@@ -286,8 +305,8 @@ func (c *cardSurface) drawManager(v managerView, icon uintptr) {
 }
 
 // Reuse the rasterized panel during pointer motion. Only the target is tinted.
-func (c *cardSurface) managerHighlight(id uintptr, down bool) {
-	for _, b := range managerButtons {
+func (c *cardSurface) managerHighlight(v managerView, id uintptr, down bool) {
+	for _, b := range v.buttons() {
 		if b.id != id {
 			continue
 		}

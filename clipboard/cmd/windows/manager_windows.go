@@ -24,6 +24,7 @@ type managerPanel struct {
 	notice         string
 	confirmPredict time.Time
 	target         string
+	link           linkMenu
 }
 
 func managerPlacement(work rect, x, y, dpi int) (point [2]int32, w, h int, scale float64) {
@@ -122,6 +123,10 @@ func (a *app) readManager() {
 	if m.hwnd == 0 {
 		return
 	}
+	if m.link.active {
+		// Local settings are updated by render(). No polling of other apps here.
+		return
+	}
 	if !m.confirmPredict.IsZero() && time.Now().After(m.confirmPredict) {
 		m.confirmPredict, m.notice = time.Time{}, ""
 		a.updateManager()
@@ -161,6 +166,9 @@ func (a *app) paintManager() bool {
 	}
 	c, v := m.frame, a.managerView()
 	if m.base == nil || m.view != v {
+		if m.view.link != v.link {
+			m.pressed = 0
+		}
 		m.view = v
 		if !v.enabled(m.hot) {
 			m.hot, m.pressed = 0, 0
@@ -170,7 +178,7 @@ func (a *app) paintManager() bool {
 	} else {
 		copy(c.pixels, m.base)
 	}
-	c.managerHighlight(m.hot, m.pressed != 0)
+	c.managerHighlight(v, m.hot, m.pressed != 0)
 	return c.present(m.hwnd, m.point, 255)
 }
 
@@ -189,12 +197,20 @@ func (a *app) managerAction(id uintptr) {
 	if id != managerPredict && !m.confirmPredict.IsZero() {
 		m.confirmPredict, m.notice = time.Time{}, ""
 	}
+	if m.link.active && id != managerClose {
+		a.linkMenuAction(id)
+		return
+	}
 	if id >= managerChoice && id < managerChoice+uintptr(len(managerBackends)) {
 		m.target = managerBackends[id-managerChoice]
 		a.updateManager()
 		return
 	}
 	switch id {
+	case managerLink:
+		m.link = linkMenu{active: true}
+		m.hot, m.pressed = 0, 0
+		a.updateManager()
 	case managerPick:
 		if m.target != "" {
 			m.target = ""
@@ -229,7 +245,7 @@ func (a *app) managerAction(id uintptr) {
 		}
 		a.toggleMediaKey()
 		a.updateManager()
-	case idOpen, idControl, idInbox:
+	case idControl, idInbox:
 		a.closeManager()
 		a.action(id)
 	}
@@ -268,12 +284,17 @@ func (a *app) managerProc(hwnd, msg, w, l uintptr) uintptr {
 			}
 		case 0x100: // WM_KEYDOWN
 			switch w {
-			case 27:
-				if m.target != "" {
+			case 27, 8:
+				if l&(1<<30) != 0 {
+					return 0
+				}
+				if m.link.active {
+					a.managerAction(managerBack)
+				} else if m.target != "" {
 					m.target = ""
 					m.hot = managerPick
 					a.updateManager()
-				} else {
+				} else if w == 27 {
 					a.closeManager()
 				}
 			case 9, 37, 38, 39, 40:

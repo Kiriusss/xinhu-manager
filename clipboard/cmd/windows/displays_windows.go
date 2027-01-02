@@ -77,6 +77,10 @@ func (a *app) enumerateDisplays() {
 }
 
 func (a *app) resetDisplays() {
+	// An old index may now point to a different screen of the same size.
+	if a.manager.link.sub == idScreen {
+		a.manager.link = linkMenu{active: true, note: "显示器已变化，请重新选择"}
+	}
 	a.returnInput(true)
 	a.leaveControl(nil)
 	a.enumerateDisplays()
@@ -85,39 +89,64 @@ func (a *app) resetDisplays() {
 	a.render()
 }
 
+var layoutSides = [...]desk.Side{desk.Left, desk.Right, desk.Top, desk.Bottom}
+
 func (a *app) chooseLayout(id uintptr) {
 	h := &a.hub
 	a.leaveControl(nil)
 	a.returnInput(true)
-	h.choosing = true
-	defer func() { h.choosing = false; a.syncControl(); a.render() }()
-	next := a.prefs
+	button := h.where
+	var items []string
 	if id == idScreen {
-		var items []string
+		button = h.screen
 		for i, d := range h.screens {
 			items = append(items, d.label(i)+"   "+d.key)
 		}
-		i := a.popup(h.screen, items)
-		if i < 0 || i >= len(h.screens) {
-			return
-		}
-		next.Display = h.screens[i].key
-		h.selected = i
 	} else {
-		options := []desk.Side{desk.Left, desk.Right, desk.Top, desk.Bottom}
-		items := make([]string, 0, len(options))
-		for _, side := range options {
+		for _, side := range layoutSides {
 			items = append(items, "Mac 在"+edgeLabel[side])
 		}
-		i := a.popup(h.where, items)
-		if i < 0 {
-			return
+	}
+	h.choosing = true
+	idx := a.popup(button, items)
+	h.choosing = false
+	if !a.applyLayout(id, idx) {
+		a.syncControl()
+	}
+	a.render()
+}
+
+func (a *app) applyLayout(id uintptr, idx int) bool {
+	h := &a.hub
+	if idx < 0 {
+		return false
+	}
+	next := a.prefs
+	switch id {
+	case idScreen:
+		if idx >= len(h.screens) {
+			return false
 		}
-		next.Edge = string(options[i])
+		next.Display = h.screens[idx].key
+	case idSide:
+		if idx >= len(layoutSides) {
+			return false
+		}
+		next.Edge = string(layoutSides[idx])
+	default:
+		return false
 	}
-	if a.persist(next) {
-		a.advertise()
+	a.leaveControl(nil)
+	a.returnInput(true)
+	if !a.persist(next) {
+		return false
 	}
+	if id == idScreen {
+		h.selected = idx
+	}
+	a.advertise()
+	a.syncControl()
+	return true
 }
 
 var (

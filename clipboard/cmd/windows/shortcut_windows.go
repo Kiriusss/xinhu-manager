@@ -89,8 +89,6 @@ func (a *app) chooseShortcut() {
 	if !h.canChangeSwitch() {
 		return
 	}
-	h.choosing = true
-	defer func() { h.choosing = false; a.render() }()
 	labels := make([]string, len(quickKeys))
 	for i, k := range quickKeys {
 		labels[i] = k.label
@@ -109,7 +107,18 @@ func (a *app) chooseShortcut() {
 		sideLabel = "✓  " + sideLabel
 	}
 	labels = append(labels, sideLabel)
+	h.choosing = true
 	idx := a.popup(h.shortcutButton, labels)
+	h.choosing = false
+	a.applyShortcut(idx)
+	a.render()
+}
+
+func (a *app) applyShortcut(idx int) {
+	h := &a.hub
+	if !h.canChangeSwitch() {
+		return
+	}
 	if idx == len(quickKeys) {
 		prefs := a.prefs
 		prefs.SideChord = !prefs.SideChord

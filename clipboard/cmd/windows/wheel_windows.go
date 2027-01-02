@@ -11,11 +11,9 @@ func wheelLabel(rate int) string {
 
 func (a *app) chooseWheel() {
 	h := &a.hub
-	if h.choosing || h.requesting || h.phase != padOff || h.receiver.Running() {
+	if !h.canChangeSwitch() {
 		return
 	}
-	h.choosing = true
-	defer func() { h.choosing = false; a.render() }()
 	steps := make([]string, len(desk.WheelSteps))
 	for i, rate := range desk.WheelSteps {
 		label := wheelLabel(rate)
@@ -30,11 +28,18 @@ func (a *app) chooseWheel() {
 		}
 		steps[i] = label
 	}
-	i := a.popup(h.wheelButton, steps)
-	if i < 0 || i >= len(steps) {
+	h.choosing = true
+	idx := a.popup(h.wheelButton, steps)
+	h.choosing = false
+	a.applyWheel(idx)
+	a.render()
+}
+
+func (a *app) applyWheel(idx int) {
+	if !a.hub.canChangeSwitch() || idx < 0 || idx >= len(desk.WheelSteps) {
 		return
 	}
 	next := a.prefs
-	next.WheelPercent = desk.WheelSteps[i]
+	next.WheelPercent = desk.WheelSteps[idx]
 	a.persist(next)
 }

@@ -34,13 +34,8 @@ func (a *app) restoreDuplex() {
 
 func (a *app) chooseDuplex() {
 	h := &a.hub
-	if !checked(h.enable) {
-		a.returnInput(false)
-		a.leaveControl(nil)
-		if !a.clearDuplexPair() {
-			return
-		}
-	} else {
+	on := checked(h.enable)
+	if on {
 		if !a.duplexAvailable() || h.choosing || h.requesting {
 			a.render()
 			return
@@ -53,15 +48,34 @@ func (a *app) chooseDuplex() {
 			a.render()
 			return
 		}
+	}
+	if a.applyDuplex(on) {
+		a.render()
+	}
+}
+
+// The caller confirms enabling against the same session and pair before
+// applying. Disabling remains available even if the peer is offline.
+func (a *app) applyDuplex(on bool) bool {
+	if !on {
+		a.returnInput(false)
+		a.leaveControl(nil)
+		if !a.clearDuplexPair() {
+			return false
+		}
+	} else {
+		if !a.duplexAvailable() || a.hub.choosing || a.hub.requesting {
+			return false
+		}
 		next := a.prefs
-		next.DuplexPair = pair
+		next.DuplexPair = a.state.PairID
 		if !a.persist(next) {
-			return
+			return false
 		}
 	}
 	a.restoreDuplex()
 	a.advertiseDuplex()
-	a.render()
+	return true
 }
 
 func (a *app) advertiseDuplex() {

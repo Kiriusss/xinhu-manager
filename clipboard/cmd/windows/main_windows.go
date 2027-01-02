@@ -78,7 +78,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.21", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.22", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)
@@ -337,17 +337,31 @@ func (a *app) action(id uintptr) {
 			a.render()
 			return
 		}
-		if (a.prefs.Text && !next.Text) || (a.prefs.Images && !next.Images) || (a.prefs.Files && !next.Files) {
-			a.historyCommand("off", 0)
-		}
-		a.stopBoard()
-		if a.persist(next) {
-			a.command(link.Command{Op: "options"})
-			a.clipStatus = ""
-			a.startBoard()
+		if a.applyClipboard(next) {
 			a.render()
 		}
 	}
+}
+
+// A tray action may change content types only. Keep the current pairing,
+// pause state and all other preferences even if a previous view is stale.
+func (a *app) applyClipboard(next preferences) bool {
+	if !next.Text && !next.Images && !next.Files {
+		return false
+	}
+	p := a.prefs
+	if (p.Text && !next.Text) || (p.Images && !next.Images) || (p.Files && !next.Files) {
+		a.historyCommand("off", 0)
+	}
+	p.Text, p.Images, p.Files = next.Text, next.Images, next.Files
+	a.stopBoard()
+	if !a.persist(p) {
+		return false
+	}
+	a.command(link.Command{Op: "options"})
+	a.clipStatus = ""
+	a.startBoard()
+	return true
 }
 
 func (a *app) interrupt(locked, suspended bool) {

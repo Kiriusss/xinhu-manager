@@ -11,8 +11,6 @@ func (a *app) chooseMotionRate() {
 	if !h.canChangeSwitch() {
 		return
 	}
-	h.choosing = true
-	defer func() { h.choosing = false; a.render() }()
 	labels := make([]string, len(desk.MotionRates))
 	for i, hz := range desk.MotionRates {
 		label := fmt.Sprintf("指针发送上限　%d Hz", hz)
@@ -24,12 +22,20 @@ func (a *app) chooseMotionRate() {
 		}
 		labels[i] = label
 	}
-	i := a.popup(h.rateButton, labels)
-	if i < 0 || i >= len(desk.MotionRates) {
+	h.choosing = true
+	idx := a.popup(h.rateButton, labels)
+	h.choosing = false
+	a.applyMotionRate(idx)
+	a.render()
+}
+
+func (a *app) applyMotionRate(idx int) {
+	h := &a.hub
+	if !h.canChangeSwitch() || idx < 0 || idx >= len(desk.MotionRates) {
 		return
 	}
 	next := a.prefs
-	next.MotionHz = desk.MotionRates[i]
+	next.MotionHz = desk.MotionRates[idx]
 	if !a.persist(next) {
 		return
 	}

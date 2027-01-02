@@ -219,22 +219,50 @@ func (a *app) renderHub(hideHint bool) {
 	text(h.sharing, active)
 }
 
+func (a *app) applyEdgeSwitch(on bool) bool {
+	h := &a.hub
+	if !h.canChangeSwitch() {
+		return false
+	}
+	next := a.prefs
+	next.EdgeSwitch = on
+	if !a.persist(next) {
+		return false
+	}
+	h.gate = desk.Gate{}
+	h.inputStatus, h.lastEdgeFailure = "", ""
+	a.syncControl()
+	a.advertiseDuplex()
+	return true
+}
+
+// The temporary sharing switches must not grant or revoke keyboard and
+// pointer access. That requires a separate, pair-specific confirmation.
+func (a *app) applySharing(caps desk.Caps) {
+	if !a.sharingAllowed() {
+		return
+	}
+	h := &a.hub
+	h.caps.Monitor, h.caps.Shot, h.caps.Audio, h.caps.Action = caps.Monitor, caps.Shot, caps.Audio, caps.Action
+	for kind := range h.workers {
+		if !h.caps.Permits(kind) {
+			a.stopMedia(kind)
+		}
+	}
+	a.syncControl()
+	if !a.advertise() {
+		a.disableSharing()
+		a.clipStatus = "无法更新互联权限，已停用共享。请稍后重试。"
+	}
+}
+
 func (a *app) hubAction(id uintptr) bool {
 	h := &a.hub
 	switch id {
 	case idEdgeSwitch:
-		if h.canChangeSwitch() {
-			next := a.prefs
-			next.EdgeSwitch = checked(h.edgeToggle)
-			if !a.persist(next) {
-				return true
-			}
-			h.gate = desk.Gate{}
-			h.inputStatus, h.lastEdgeFailure = "", ""
-			a.syncControl()
-			a.advertiseDuplex()
+		if !h.canChangeSwitch() || a.applyEdgeSwitch(checked(h.edgeToggle)) {
+			a.render()
 		}
-		a.render()
 	case idMotionRate:
 		a.chooseMotionRate()
 	case idWheel:
@@ -277,17 +305,7 @@ func (a *app) hubAction(id uintptr) bool {
 		a.render()
 	case idShot, idMonitor, idAudio, idAction:
 		if a.sharingAllowed() {
-			h.caps.Monitor, h.caps.Shot, h.caps.Audio, h.caps.Action = checked(h.monitor), checked(h.shot), checked(h.audio), checked(h.action)
-			for kind := range h.workers {
-				if !h.caps.Permits(kind) {
-					a.stopMedia(kind)
-				}
-			}
-			a.syncControl()
-			if !a.advertise() {
-				a.disableSharing()
-				a.clipStatus = "无法更新互联权限，已停用共享。请稍后重试。"
-			}
+			a.applySharing(desk.Caps{Monitor: checked(h.monitor), Shot: checked(h.shot), Audio: checked(h.audio), Action: checked(h.action)})
 		}
 		a.render()
 	default:

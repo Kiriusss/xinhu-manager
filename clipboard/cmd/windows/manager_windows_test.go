@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestManagerLabelsAndNavigation(t *testing.T) {
@@ -15,8 +16,8 @@ func TestManagerLabelsAndNavigation(t *testing.T) {
 	if v.status != "已连接 Mac · Tailscale" || !v.canPause || v.canSwitch || v.enabled(managerSync) || v.enabled(managerIME) {
 		t.Fatal("unavailable controls or connection label", v)
 	}
-	if v.step(0, true) != managerClose || v.step(0, false) != idOpen || v.step(idOpen, false) != idPause ||
-		v.step(idLocalMedia, false) != managerClose || v.step(managerClose, false) != idOpen {
+	if v.step(0, true) != managerClose || v.step(0, false) != managerLink || v.step(managerLink, false) != idPause ||
+		v.step(idLocalMedia, false) != managerClose || v.step(managerClose, false) != managerLink {
 		t.Fatal("navigation should skip disabled actions")
 	}
 	a.prefs.Paused = true
@@ -55,12 +56,44 @@ func TestManagerLocationAndHits(t *testing.T) {
 				}
 				for _, b := range managerButtons {
 					v.target = ""
-					if b.id >= managerChoice {
+					if b.id >= managerChoice && b.id < managerChoice+uintptr(len(managerBackends)) {
 						v.target = v.model.Backend
 					}
 					if id := v.hit(&c, c.coord(b.x+b.w/2), c.coord(b.y+b.h/2)); id != b.id {
 						t.Fatalf("dpi=%d click=%d want=%d", dpi, id, b.id)
 					}
+				}
+			}
+		}
+	}
+}
+
+func TestManagerLinkNavigationAndHits(t *testing.T) {
+	a := &app{}
+	a.hub.screens = make([]display, linkPageSize+2)
+	for _, sub := range []uintptr{0, idScreen, idSide, idWheel, idMotionRate, idShortcut, idInput, idShot} {
+		a.manager.link = linkMenu{active: true, sub: sub}
+		v := a.managerView()
+		if v.enabled(idOpen) || v.enabled(managerLink) || v.enabled(managerChoice) || v.enabled(managerModel) ||
+			v.step(0, false) != managerBack || v.step(0, true) != managerClose {
+			t.Fatal("page boundaries", sub)
+		}
+		if sub == idScreen {
+			if !v.enabled(managerNextPage) || v.enabled(managerPrevPage) {
+				t.Fatal("first screen page")
+			}
+			a.manager.link.first = linkPageSize
+			v = a.managerView()
+			if !v.enabled(managerPrevPage) || v.enabled(managerNextPage) || v.enabled(managerOption+2) {
+				t.Fatal("last screen page")
+			}
+		}
+		for _, scale := range []float64{.75, 1, 1.25, 1.5, 2, 3, 4} {
+			c := cardSurface{scale: scale}
+			for _, b := range v.buttons() {
+				got := v.hit(&c, c.coord(b.x+b.w/2), c.coord(b.y+b.h/2))
+				if (v.enabled(b.id) && got != b.id) || (!v.enabled(b.id) && got != 0) {
+					t.Fatalf("menu=%d scale=%g hit=%d button=%d", sub, scale, got, b.id)
 				}
 			}
 		}
@@ -158,12 +191,52 @@ func TestManagerHiddenWindow(t *testing.T) {
 		t.Fatal("status refresh")
 	}
 	send.Call(m.hwnd, 0x100, 40, 0)
-	if m.hot != idOpen || slices.Equal(m.base, m.frame.pixels) {
+	if m.hot != managerLink || slices.Equal(m.base, m.frame.pixels) {
 		t.Fatal("keyboard highlight")
 	}
 	send.Call(m.hwnd, 0x100, 38, 0)
 	if m.hot != managerClose {
 		t.Fatal("backward navigation")
+	}
+	// Click the title and the right-hand affordance. Each must navigate
+	// inside this exact popup, with no native settings window or timer reset.
+	popup, frame := m.hwnd, m.frame
+	m.pending = make(chan companionApps, 1)
+	a.quick.nextModel = time.Now().Add(time.Hour)
+	a.prefs.Text = true
+	click := func(x, y int) {
+		xy := uintptr(frame.coord(x)) | uintptr(frame.coord(y))<<16
+		send.Call(popup, 0x201, 1, xy)
+		send.Call(popup, 0x202, 0, xy)
+	}
+	for _, x := range []int{105, 332} {
+		click(x, 102)
+		if m.hwnd != popup || m.frame != frame || !m.view.link.active || m.view.enabled(idOpen) || m.view.enabled(managerSync) || m.pressed != 0 {
+			t.Fatal("title did not navigate in place")
+		}
+		click(70, 424)
+		if m.view.link.note == "" || !a.prefs.Text {
+			t.Fatal("must keep at least one clipboard type without a dialog")
+		}
+		click(200, 126)
+		if m.view.link.sub != idShortcut || m.view.enabled(idFiles) || !m.view.enabled(managerOption) {
+			t.Fatal("shortcut list leaked a click")
+		}
+		send.Call(popup, 0x100, 27, 0)
+		if m.view.link.sub != 0 || !m.view.link.active || m.hot != idShortcut {
+			t.Fatal("escape must pop just one level")
+		}
+		if x == 105 {
+			click(36, 36)
+		} else {
+			send.Call(popup, 0x100, 27, 0)
+		}
+		if m.hwnd != popup || m.frame != frame || m.view.link.active || m.hot != managerLink || !m.view.enabled(managerSync) {
+			t.Fatal("back did not restore the original panel")
+		}
+	}
+	if shown, _, _ := padVisible.Call(popup); shown != 0 {
+		t.Fatal("navigation changed window visibility")
 	}
 	closeXY := uintptr(m.frame.coord(336)) | uintptr(m.frame.coord(36))<<16
 	send.Call(m.hwnd, 0x201, 1, closeXY)
