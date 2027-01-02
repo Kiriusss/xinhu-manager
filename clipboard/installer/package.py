@@ -9,7 +9,7 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '5.2.19'
+VERSION = '5.2.20'
 UPGRADE_CODE = '{1BCD95E6-8B70-40C6-A9A8-AD388C08D3C3}'
 ARCH = {'x64': ('x64', 0x8664), 'arm64': ('Arm64', 0xaa64)}
 RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'

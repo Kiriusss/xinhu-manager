@@ -1,0 +1,126 @@
+package main
+
+import (
+	"runtime"
+	"slices"
+	"testing"
+)
+
+func TestManagerLabelsAndNavigation(t *testing.T) {
+	a := &app{hasPair: true}
+	a.state.Status, a.state.Address = "connected", "100.64.1.45"
+	a.state.Code = "000123"
+	a.clipStatus = "private"
+	v := a.managerView()
+	if v.status != "已连接 Mac · Tailscale" || !v.canPause || v.canSwitch || v.enabled(managerSync) || v.enabled(managerIME) {
+		t.Fatal("unavailable controls or connection label", v)
+	}
+	if v.step(0, true) != managerClose || v.step(0, false) != idOpen || v.step(idOpen, false) != idPause ||
+		v.step(idLocalMedia, false) != managerClose || v.step(managerClose, false) != idOpen {
+		t.Fatal("navigation should skip disabled actions")
+	}
+	a.prefs.Paused = true
+	v = a.managerView()
+	if v.status != "已暂停" || v.pause != "恢复同步" {
+		t.Fatal(v)
+	}
+	a.prefs.Paused = false
+	a.state.Status = "confirm"
+	if a.managerView().canPause {
+		t.Fatal("must not cancel a pairing attempt from the popup")
+	}
+	a.manager.loaded = true
+	a.manager.apps.IME.Installed = true
+	v = a.managerView()
+	if v.step(idLocalMedia, false) != managerIME || v.enabled(managerSync) || v.enabled(0xdead) {
+		t.Fatal("missing app or unknown command")
+	}
+}
+
+func TestManagerLocationAndHits(t *testing.T) {
+	v := managerView{canSwitch: true, canPause: true, loaded: true}
+	v.apps.Sync.Installed, v.apps.IME.Installed = true, true
+	for _, work := range []rect{{-2560, -36, 0, 1340}, {0, 0, 3840, 2088}, {32, -768, 1400, -70}, {0, 0, 800, 520}} {
+		for _, dpi := range []int{96, 120, 144, 192, 288, 384} {
+			for _, p := range [][2]int32{{work.left - 10, work.top}, {work.right - 22, work.bottom + 28}} {
+				point, w, h, s := managerPlacement(work, int(p[0]), int(p[1]), dpi)
+				if s == 0 || point[0] < work.left || point[1] < work.top || point[0]+int32(w) > work.right || point[1]+int32(h) > work.bottom {
+					t.Fatalf("bad placement %v %v %v", work, point, s)
+				}
+				c := cardSurface{scale: s}
+				if v.hit(&c, 0, 0) != 0 {
+					t.Fatal("shadow is clickable")
+				}
+				for _, b := range managerButtons {
+					if id := v.hit(&c, c.coord(b.x+b.w/2), c.coord(b.y+b.h/2)); id != b.id {
+						t.Fatalf("dpi=%d click=%d want=%d", dpi, id, b.id)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Exercise only our own hidden window. No app is opened and no real input,
+// clipboard, connection or media state is changed.
+func TestManagerHiddenWindow(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+	a := &app{instance: instance, dpi: 120}
+	m := &a.manager
+	pos, w, h, s := managerPlacement(rect{-1920, 0, 0, 1050}, -40, 1075, a.dpi)
+	m.point = pos
+	m.frame = newSurface(w, h, s)
+	m.hwnd = a.newManagerWindow()
+	defer user.NewProc("UnregisterClassW").Call(m.class, instance)
+	defer a.closeManager()
+	if m.frame == nil || m.hwnd == 0 || !a.paintManager() {
+		t.Fatal("hidden frame")
+	}
+	if shown, _, _ := padVisible.Call(m.hwnd); shown != 0 {
+		t.Fatal("test window became visible")
+	}
+	if m.view.enabled(managerSync) {
+		t.Fatal("premature launch")
+	}
+	m.pending = make(chan companionApps, 1)
+	m.pending <- companionApps{Sync: companionStatus{Installed: true, Running: true, Detail: "自动检查已启用"}}
+	a.finishManagerRead()
+	if !m.view.enabled(managerSync) || m.view.enabled(managerIME) || !slices.Equal(m.base, m.frame.pixels) {
+		t.Fatal("status refresh")
+	}
+	send.Call(m.hwnd, 0x100, 40, 0)
+	if m.hot != idOpen || slices.Equal(m.base, m.frame.pixels) {
+		t.Fatal("keyboard highlight")
+	}
+	send.Call(m.hwnd, 0x100, 38, 0)
+	if m.hot != managerClose {
+		t.Fatal("backward navigation")
+	}
+	closeXY := uintptr(m.frame.coord(336)) | uintptr(m.frame.coord(36))<<16
+	send.Call(m.hwnd, 0x201, 1, closeXY)
+	send.Call(m.hwnd, 0x200, 1, 0)
+	send.Call(m.hwnd, 0x202, 0, closeXY)
+	if m.hwnd == 0 || m.pressed != 0 {
+		t.Fatal("drag fired close")
+	}
+	stale := make(chan companionApps, 1)
+	m.pending = stale
+	send.Call(m.hwnd, 0x201, 1, closeXY)
+	send.Call(m.hwnd, 0x202, 0, closeXY)
+	stale <- companionApps{IME: companionStatus{Installed: true}}
+	a.finishManagerRead()
+	if m.hwnd != 0 || m.base != nil || m.frame != nil || m.pending != nil || m.loaded {
+		t.Fatal("closed popup retained state")
+	}
+	// Reopening reuses the registered class, with no stale app status.
+	m.hwnd = a.newManagerWindow()
+	if m.hwnd == 0 {
+		t.Fatal("reopen")
+	}
+	send.Call(m.hwnd, 0x100, 27, 0)
+	if m.hwnd != 0 {
+		t.Fatal("escape")
+	}
+}

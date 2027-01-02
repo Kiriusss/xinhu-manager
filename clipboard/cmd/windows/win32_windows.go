@@ -213,6 +213,7 @@ func (a *app) refreshTray() {
 	}
 }
 func (a *app) open() {
+	a.closeManager()
 	a.awaitingTray = false
 	showWindow.Call(a.hwnd, 9)
 	user.NewProc("SetForegroundWindow").Call(a.hwnd)
@@ -221,6 +222,7 @@ func (a *app) open() {
 	}
 }
 func (a *app) menu() {
+	a.closeManager()
 	pop, _, _ := user.NewProc("CreatePopupMenu").Call()
 	if pop == 0 {
 		return
@@ -300,10 +302,14 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 	case wmTray:
 		switch l {
 		case 0x202, 0x400, 0x401:
-			a.open()
+			if !smoothBarRunning() || !a.showManager() {
+				a.open()
+			}
 		case 0x205, 0x7b:
 			a.menu()
 		}
+	case wmManagerReady:
+		a.finishManagerRead()
 	case wmCommand:
 		if w>>16 == 0 {
 			a.action(w & 0xffff)
@@ -348,6 +354,7 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 		}
 	case 0x7e: // WM_DISPLAYCHANGE
 		if a.hwnd != 0 {
+			a.closeManager()
 			a.clearIndicator()
 			a.resetDisplays()
 		}
@@ -390,6 +397,7 @@ func (a *app) wndProc(hwnd, m, w, l uintptr) uintptr {
 			showWindow.Call(hwnd, 6)
 		}
 	case wmDestroy:
+		a.closeManager()
 		a.stopMediaKey()
 		a.resetHub()
 		a.stopBoard()
@@ -419,6 +427,11 @@ func (a *app) loop() {
 		r, _, _ := get.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(r) <= 0 {
 			return
+		}
+		if m.hwnd == a.manager.hwnd && a.manager.hwnd != 0 {
+			// Keep keyboard navigation local to the tray popup.
+			dispatch.Call(uintptr(unsafe.Pointer(&m)))
+			continue
 		}
 		if m.hwnd == a.hwnd && m.message == wmHotKey {
 			// The tray window may be hidden. Deliver the registered switch

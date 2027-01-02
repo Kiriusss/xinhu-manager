@@ -232,11 +232,15 @@ func (m *mediaIndicator) opacity(now time.Time) (alpha byte, next time.Duration)
 }
 
 func (m *mediaIndicator) present(alpha byte) bool {
-	size := [2]int32{int32(m.frame.width), int32(m.frame.height)}
+	return m.frame.present(m.popup, m.point, alpha)
+}
+
+func (c *cardSurface) present(hwnd uintptr, point [2]int32, alpha byte) bool {
+	size := [2]int32{int32(c.width), int32(c.height)}
 	origin := [2]int32{}
 	blend := [4]byte{0, 0, alpha, 1} // AC_SRC_OVER | AC_SRC_ALPHA
-	ok, _, _ := user.NewProc("UpdateLayeredWindow").Call(m.popup, 0, uintptr(unsafe.Pointer(&m.point[0])),
-		uintptr(unsafe.Pointer(&size[0])), m.frame.dc, uintptr(unsafe.Pointer(&origin[0])), 0, uintptr(unsafe.Pointer(&blend[0])), 2)
+	ok, _, _ := user.NewProc("UpdateLayeredWindow").Call(hwnd, 0, uintptr(unsafe.Pointer(&point[0])),
+		uintptr(unsafe.Pointer(&size[0])), c.dc, uintptr(unsafe.Pointer(&origin[0])), 0, uintptr(unsafe.Pointer(&blend[0])), 2)
 	return ok != 0
 }
 

@@ -33,6 +33,7 @@ const (
 )
 
 type app struct {
+	manager                                                         managerPanel
 	local                                                           localMedia
 	desktopLocked, detached                                         bool
 	hub                                                             hub
@@ -76,7 +77,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.19", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.20", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)
@@ -140,6 +141,12 @@ func (a *app) pauseTitle() string {
 	}
 	return "暂停同步"
 }
+func (a *app) connectionRoute() string {
+	if addr, err := netip.ParseAddr(a.state.Address); err == nil && netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
+		return "Tailscale"
+	}
+	return "局域网"
+}
 func (a *app) summary() string {
 	if a.locked || a.suspended {
 		return "系统会话暂停"
@@ -152,11 +159,7 @@ func (a *app) summary() string {
 	}
 	switch a.state.Status {
 	case "connected":
-		route := "局域网"
-		if addr, err := netip.ParseAddr(a.state.Address); err == nil && netip.MustParsePrefix("100.64.0.0/10").Contains(addr) {
-			route = "Tailscale"
-		}
-		return "已连接 · " + route + " · " + a.state.Address
+		return "已连接 · " + a.connectionRoute() + " · " + a.state.Address
 	case "waiting":
 		return "正在等待 Mac"
 	case "pairing":
@@ -219,6 +222,9 @@ func (a *app) render() {
 	check(a.fileToggle, a.prefs.Files)
 	a.renderHub(pairing || a.canPair())
 	a.refreshTray()
+	if a.manager.hwnd != 0 && a.manager.view != a.managerView() {
+		a.updateManager()
+	}
 }
 
 func (a *app) command(c link.Command) {
@@ -350,6 +356,7 @@ func (a *app) interrupt(locked, suspended bool) {
 		return
 	}
 	a.cancelMediaKey()
+	a.closeManager()
 	a.resetHub()
 	a.stopBoard()
 	if locked || suspended {
