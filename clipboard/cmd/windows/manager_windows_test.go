@@ -40,6 +40,8 @@ func TestManagerLabelsAndNavigation(t *testing.T) {
 func TestManagerLocationAndHits(t *testing.T) {
 	v := managerView{canSwitch: true, canPause: true, loaded: true}
 	v.apps.Sync.Installed, v.apps.IME.Installed = true, true
+	v.apps.syncOK, v.apps.Sync.Running, v.apps.imeOK, v.apps.flags.Enabled = true, true, true, true
+	v.model = modelStatus{Backend: "Strata", Stopped: true}
 	for _, work := range []rect{{-2560, -36, 0, 1340}, {0, 0, 3840, 2088}, {32, -768, 1400, -70}, {0, 0, 800, 520}} {
 		for _, dpi := range []int{96, 120, 144, 192, 288, 384} {
 			for _, p := range [][2]int32{{work.left - 10, work.top}, {work.right - 22, work.bottom + 28}} {
@@ -52,12 +54,77 @@ func TestManagerLocationAndHits(t *testing.T) {
 					t.Fatal("shadow is clickable")
 				}
 				for _, b := range managerButtons {
+					v.target = ""
+					if b.id >= managerChoice {
+						v.target = v.model.Backend
+					}
 					if id := v.hit(&c, c.coord(b.x+b.w/2), c.coord(b.y+b.h/2)); id != b.id {
 						t.Fatalf("dpi=%d click=%d want=%d", dpi, id, b.id)
 					}
 				}
 			}
 		}
+	}
+}
+
+func TestManagerDirectControls(t *testing.T) {
+	v := managerView{loaded: true}
+	v.apps.Sync.Running, v.apps.syncOK, v.apps.IME.Installed, v.apps.imeOK = true, true, true, true
+	if !v.enabled(managerCheck) || !v.enabled(managerPredict) || v.enabled(managerAuto) {
+		t.Fatal("switch dependencies")
+	}
+	call := ""
+	mock := func(s string) (syncStatus, error) { call += s; return syncStatus{}, nil }
+	for _, tc := range []struct {
+		id      uintptr
+		enabled bool
+		want    string
+	}{{managerCheck, false, "check"}, {managerSchedule, true, "pause"}, {managerSchedule, false, "resume"}} {
+		call = ""
+		v.apps.schedule.Enabled = tc.enabled
+		managerChangeRequest(tc.id, v.apps, mock, nil)
+		if call != tc.want {
+			t.Fatalf("got %q want %q", call, tc.want)
+		}
+	}
+	v.apps.schedule = syncStatus{Enabled: true, Busy: true}
+	if v.enabled(managerCheck) || !v.enabled(managerSchedule) {
+		t.Fatal("permit pause but no duplicate check")
+	}
+	v.busy = managerSchedule
+	if v.enabled(managerSchedule) {
+		t.Fatal("already pending")
+	}
+	v.busy = 0
+	v.apps.flags.Enabled = true
+	for id := uintptr(managerPredict); id <= managerCorrection; id++ {
+		fired := 0
+		managerChangeRequest(id, v.apps, nil, func(i int, old, next bool) error {
+			if i != int(id-managerPredict) || next == old || old != (id == managerPredict) {
+				t.Fatal("wrong IME switch")
+			}
+			fired++
+			return nil
+		})
+		if fired != 1 {
+			t.Fatal("expected one edit")
+		}
+	}
+	v.model = modelStatus{Backend: "LlamaCpp", Ready: true}
+	if !v.enabled(managerPick) || !v.enabled(managerModel) {
+		t.Fatal("expected start/stop and chooser")
+	}
+	v.target = v.model.Backend
+	if v.enabled(managerCheck) || v.enabled(managerModel) || !v.enabled(managerChoice+4) {
+		t.Fatal("picker leaked a click")
+	}
+	v.target = "Strata"
+	if !v.enabled(managerModel) {
+		t.Fatal("cannot confirm new target")
+	}
+	v.modelAction = "switch"
+	if v.enabled(managerModel) {
+		t.Fatal("replayed switch")
 	}
 }
 

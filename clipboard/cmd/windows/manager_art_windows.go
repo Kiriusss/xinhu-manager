@@ -5,12 +5,23 @@ import "math"
 // Geometry is in logical pixels, relative to the opaque card. Painting,
 // mouse hit tests and Tab navigation use the same ordered controls.
 const (
-	managerW     = 372
-	managerH     = 402
-	managerSync  = 501
-	managerIME   = 502
-	managerClose = 503
+	managerW          = 372
+	managerH          = 632
+	managerSync       = 501
+	managerIME        = 502
+	managerClose      = 503
+	managerCheck      = 504
+	managerSchedule   = 505
+	managerPredict    = 506
+	managerAuto       = 507
+	managerBar        = 508
+	managerCorrection = 509
+	managerModel      = 510
+	managerPick       = 511
+	managerChoice     = 512
 )
+
+var managerBackends = [...]string{"LlamaCpp", "Strata", "StrataAbliterated", "Glimmer", "GlimmerUncensored"}
 
 type managerButton struct {
 	id         uintptr
@@ -23,8 +34,21 @@ var managerButtons = [...]managerButton{
 	{idPause, 136, 138, 100, 36},
 	{idInbox, 244, 138, 100, 36},
 	{idLocalMedia, 24, 184, 324, 38},
-	{managerSync, 16, 240, 340, 68},
-	{managerIME, 16, 318, 340, 68},
+	{managerSync, 24, 246, 324, 54},
+	{managerCheck, 28, 306, 154, 34},
+	{managerSchedule, 190, 306, 154, 34},
+	{managerIME, 24, 368, 324, 54},
+	{managerPredict, 28, 426, 154, 36},
+	{managerAuto, 190, 426, 154, 36},
+	{managerBar, 28, 468, 154, 36},
+	{managerCorrection, 190, 468, 154, 36},
+	{managerChoice, 26, 249, 320, 48},
+	{managerChoice + 1, 26, 301, 320, 48},
+	{managerChoice + 2, 26, 353, 320, 48},
+	{managerChoice + 3, 26, 405, 320, 48},
+	{managerChoice + 4, 26, 457, 320, 48},
+	{managerPick, 24, 532, 232, 58},
+	{managerModel, 264, 543, 80, 36},
 	{managerClose, 316, 16, 40, 40},
 }
 
@@ -32,6 +56,10 @@ type managerView struct {
 	status, pause                                        string
 	connected, canSwitch, canPause, media, retry, loaded bool
 	apps                                                 companionApps
+	busy                                                 uintptr
+	model                                                modelStatus
+	modelAction, modelError, notice                      string
+	target                                               string
 }
 
 func (a *app) managerView() managerView {
@@ -45,10 +73,18 @@ func (a *app) managerView() managerView {
 		canPause: a.hasPair && !a.forgetting && a.state.Status != "pairing" && a.state.Status != "confirm",
 		pause:    a.pauseTitle(), media: a.local.keyHook != 0, retry: a.local.keyHook == 0 && a.prefs.MediaKey,
 		loaded: a.manager.loaded, apps: a.manager.apps,
+		busy: a.quick.busy, model: a.quick.model, modelAction: a.quick.modelAction, modelError: a.quick.modelError, notice: a.manager.notice,
+		target: a.manager.target,
 	}
 }
 
 func (v managerView) enabled(id uintptr) bool {
+	if id >= managerChoice && id < managerChoice+uintptr(len(managerBackends)) {
+		return v.target != ""
+	}
+	if v.target != "" && id != managerModel && id != managerPick && id != managerClose {
+		return false
+	}
 	switch id {
 	case idControl:
 		return v.canSwitch
@@ -58,6 +94,17 @@ func (v managerView) enabled(id uintptr) bool {
 		return v.loaded && v.apps.Sync.Installed
 	case managerIME:
 		return v.loaded && v.apps.IME.Installed
+	case managerCheck, managerSchedule:
+		return v.busy == 0 && v.loaded && v.apps.syncOK && v.apps.Sync.Running &&
+			(!v.apps.schedule.Busy || id == managerSchedule && v.apps.schedule.Enabled)
+	case managerPredict, managerAuto, managerBar, managerCorrection:
+		return v.busy == 0 && v.loaded && v.apps.IME.Installed && v.apps.imeOK &&
+			(id != managerAuto || v.apps.flags.Enabled)
+	case managerModel, managerPick:
+		if id == managerModel && v.target != "" && v.target == v.model.Backend {
+			return false
+		}
+		return v.modelAction == "" && v.modelError == "" && !v.model.Conflict && v.model.Ready != v.model.Stopped
 	case idOpen, idInbox, idLocalMedia, managerClose:
 		return true
 	}
@@ -118,7 +165,11 @@ func (c *cardSurface) managerArrow(y float64, ink uint32) {
 func (c *cardSurface) managerCompanion(y int, status companionStatus, loaded, ime bool) {
 	name, action, detail := "心狐同步", "打开", status.Detail
 	cy := float64(y + 34)
-	c.shape(16, float64(y), 340, 68, 16, 0x302e41)
+	height := 112.
+	if ime {
+		height = 154
+	}
+	c.shape(16, float64(y), 340, height, 16, 0x302e41)
 	if ime {
 		name, action, detail = "心狐输入法", "设置", "输入引擎运行中"
 		c.shape(30, cy-19, 38, 38, 12, 0x254849)
@@ -225,8 +276,13 @@ func (c *cardSurface) drawManager(v managerView, icon uintptr) {
 	}
 	c.shape(301, 192, 40, 22, 11, bg)
 	c.shape(knob, 195, 16, 16, 8, ink)
-	c.managerCompanion(240, v.apps.Sync, v.loaded, false)
-	c.managerCompanion(318, v.apps.IME, v.loaded, true)
+	if v.target == "" {
+		c.managerCompanion(240, v.apps.Sync, v.loaded, false)
+		c.managerCompanion(362, v.apps.IME, v.loaded, true)
+	} else {
+		c.drawModelChoices(v)
+	}
+	c.drawQuickControls(v)
 }
 
 // Reuse the rasterized panel during pointer motion. Only the target is tinted.

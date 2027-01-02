@@ -34,6 +34,7 @@ const (
 
 type app struct {
 	manager                                                         managerPanel
+	quick                                                           managerJobs
 	local                                                           localMedia
 	desktopLocked, detached                                         bool
 	hub                                                             hub
@@ -77,7 +78,7 @@ func (a *app) controls() {
 	// every state, keeping the two sets of settings in stable positions.
 	fox := a.control("STATIC", "", 3|0x40, 0, 34, 24, 44, 44, 0)
 	send.Call(fox, 0x170, a.icon(44), 0)
-	a.control("STATIC", title+"   5.2.20", 0, 0, 91, 18, 350, 30, a.font(20, 600))
+	a.control("STATIC", title+"   5.2.21", 0, 0, 91, 18, 350, 30, a.font(20, 600))
 	a.status = a.control("STATIC", "", 0x80, 0, 92, 49, 390, 23, a.font(14, 600))
 	a.pause = button("", idPause, 506, 30, 102)
 	a.forget = button("解除配对", idForget, 620, 30, 104)
@@ -506,6 +507,11 @@ func run(background bool) {
 func main() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// Read-only health check from the installed path. The sync service checks
+	// the identity of its caller, so a standalone probe cannot verify the link.
+	if len(os.Args) == 2 && os.Args[1] == "--check-manager" {
+		os.Exit(managerHealth())
+	}
 	// The per-user MSI calls this only during a full uninstall. Do not
 	// open the UI or arbitrate the running instance for maintenance.
 	if len(os.Args) == 2 && os.Args[1] == "--remove-login-task" {

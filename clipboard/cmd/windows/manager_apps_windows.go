@@ -18,7 +18,10 @@ type companionStatus struct {
 }
 
 type companionApps struct {
-	Sync, IME companionStatus
+	Sync, IME     companionStatus
+	schedule      syncStatus
+	flags         imeFlags
+	syncOK, imeOK bool
 }
 
 // Only the two installed desktop apps can be opened. No command, path,

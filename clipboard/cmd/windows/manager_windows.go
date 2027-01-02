@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -11,15 +12,18 @@ const wmManagerReady = 0x8008
 // This window belongs to the tray's UI thread. Closing it releases the
 // surface and its timer. A late status result belongs only to its own visit.
 type managerPanel struct {
-	class, hwnd  uintptr
-	frame        *cardSurface
-	base         []uint32
-	point        [2]int32
-	hot, pressed uintptr
-	view         managerView
-	loaded       bool
-	apps         companionApps
-	pending      chan companionApps
+	class, hwnd    uintptr
+	frame          *cardSurface
+	base           []uint32
+	point          [2]int32
+	hot, pressed   uintptr
+	view           managerView
+	loaded         bool
+	apps           companionApps
+	pending        chan companionApps
+	notice         string
+	confirmPredict time.Time
+	target         string
 }
 
 func managerPlacement(work rect, x, y, dpi int) (point [2]int32, w, h int, scale float64) {
@@ -115,27 +119,38 @@ func (a *app) closeManager() {
 
 func (a *app) readManager() {
 	m := &a.manager
-	if m.hwnd == 0 || m.pending != nil {
+	if m.hwnd == 0 {
+		return
+	}
+	if !m.confirmPredict.IsZero() && time.Now().After(m.confirmPredict) {
+		m.confirmPredict, m.notice = time.Time{}, ""
+		a.updateManager()
+	}
+	if m.target == "" {
+		a.startModelJob("status")
+	}
+	if m.pending != nil || a.quick.change != nil {
 		return
 	}
 	pending, owner := make(chan companionApps, 1), a.hwnd
 	m.pending = pending
 	go func() {
-		pending <- readCompanionApps()
+		pending <- managerApps()
 		post.Call(owner, wmManagerReady, 0, 0)
 	}()
 }
 
 func (a *app) finishManagerRead() {
 	m := &a.manager
+	a.finishManagerJobs()
 	select {
 	case apps := <-m.pending:
 		m.pending = nil
 		m.apps, m.loaded = apps, true
-		if m.view != a.managerView() {
-			a.updateManager()
-		}
 	default:
+	}
+	if m.hwnd != 0 && m.view != a.managerView() {
+		a.updateManager()
 	}
 }
 
@@ -168,9 +183,36 @@ func (a *app) updateManager() {
 func (a *app) managerAction(id uintptr) {
 	m := &a.manager
 	if m.hwnd == 0 || a.locked || a.suspended || !m.view.enabled(id) || !a.managerView().enabled(id) {
+		a.updateManager()
+		return
+	}
+	if id != managerPredict && !m.confirmPredict.IsZero() {
+		m.confirmPredict, m.notice = time.Time{}, ""
+	}
+	if id >= managerChoice && id < managerChoice+uintptr(len(managerBackends)) {
+		m.target = managerBackends[id-managerChoice]
+		a.updateManager()
 		return
 	}
 	switch id {
+	case managerPick:
+		if m.target != "" {
+			m.target = ""
+		} else {
+			m.target = a.quick.model.Backend
+		}
+		m.notice = ""
+		a.updateManager()
+	case managerCheck, managerSchedule, managerPredict, managerAuto, managerBar, managerCorrection:
+		a.changeManagerSetting(id)
+	case managerModel:
+		if m.target != "" {
+			a.startModelJob("switch")
+		} else if a.quick.model.Stopped {
+			a.startModelJob("start")
+		} else {
+			a.startModelJob("stop")
+		}
 	case managerClose:
 		a.closeManager()
 	case managerSync, managerIME:
@@ -227,7 +269,13 @@ func (a *app) managerProc(hwnd, msg, w, l uintptr) uintptr {
 		case 0x100: // WM_KEYDOWN
 			switch w {
 			case 27:
-				a.closeManager()
+				if m.target != "" {
+					m.target = ""
+					m.hot = managerPick
+					a.updateManager()
+				} else {
+					a.closeManager()
+				}
 			case 9, 37, 38, 39, 40:
 				shift, _, _ := user.NewProc("GetKeyState").Call(16)
 				m.hot = m.view.step(m.hot, w == 37 || w == 38 || w == 9 && shift&0x8000 != 0)
